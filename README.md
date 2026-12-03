@@ -185,6 +185,19 @@ python -B scripts/migrate_project.py "LOCAL_ORIGINAL_PROJECT" "NEW_PROJECT" --cu
 
 원본에 이미 `Saves/` 폴더가 있으면 형식 혼합을 막기 위해 변환을 중단합니다. 새 저장을 원본 엔진에서 읽는 역호환은 지원하지 않습니다. 원복하려면 보존한 원본 프로젝트를 실행하고, 변환 복사본의 새 저장은 별도로 보관하세요.
 
+### 3. 외부 편집기로 스크립트 편집하기
+
+RPG Maker XP 스크립트 편집기 대신 VS Code 같은 편집기와 git으로 스크립트를 관리할 수 있습니다. `sync_scripts.py export`는 `Scripts.rxdata`의 각 스크립트를 순서 번호가 붙은 UTF-8 `.rb` 파일로 내보내고, ID·이름·순서·해시를 `_scripts.json`에 기록합니다. 프로젝트 폴더를 지정하면 `Game.ini`의 `Scripts=` 경로를 따릅니다.
+
+```powershell
+python -B scripts/sync_scripts.py export "PROJECT" "PROJECT_SCRIPTS"
+python -B scripts/sync_scripts.py import "PROJECT_SCRIPTS" "PROJECT"
+```
+
+`.rb` 파일 내용은 그대로 편집합니다. 스크립트 추가·삭제·순서 변경·이름 변경은 `_scripts.json`의 `scripts` 목록에서 합니다. 새 항목에는 `name`과 `file`만 적으면 ID가 생성됩니다. 내용이 바뀌지 않은 스크립트는 원래 압축 바이트를 유지하므로, 아무것도 고치지 않고 가져오면 파일이 바이트 단위로 동일하게 남습니다. 가져오기 전 파일은 `Scripts.rxdata.bak`으로 보관합니다(`--no-backup`으로 생략).
+
+RPG Maker XP는 열려 있는 동안 메모리의 스크립트로 `Scripts.rxdata`를 다시 저장합니다. 그래서 `import`는 `RPGXP.exe`가 실행 중이면 중단합니다. 내보낸 뒤 에디터에서 `Scripts.rxdata`가 바뀌었으면 `import`가, 내보낸 파일을 고친 뒤 아직 가져오지 않았으면 `export`가 중단합니다. 다른 쪽 변경을 버리려면 `--force`를 지정합니다. 스크립트가 CP949·CP932로 저장된 프로젝트는 `export`에 `--encoding CP949` 또는 `--encoding CP932`를 지정합니다. 내보낸 파일은 UTF-8로 변환되고, 가져올 때 원래 인코딩으로 되돌립니다.
+
 ## 와이드 화면
 
 Release ZIP은 1280×720 맵·메뉴·메시지·전투 배치를 적용한 template입니다. 작은 맵은 중앙에 표시하고, 타이틀·전투 배경은 비율을 유지해 채웁니다. 글자·캐릭터의 기본 픽셀 크기는 유지합니다.
