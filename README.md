@@ -141,6 +141,24 @@ powershell -NoProfile -File scripts/build_runtime.ps1 -BaseRuby "BOOTSTRAP_RUBY_
 
 ## 프로젝트 변환과 실행
 
+### 0. 사용자 스크립트 미리 검사하기
+
+변환 전에 `check_scripts.py`로 스크립트 문제를 확인할 수 있습니다. 프로젝트와 스크립트 파일은 바꾸지 않습니다. 기본 스크립트는 이름과 검토된 원본 해시로 구분하고, 나머지 스크립트는 런타임과 같은 Ruby 4(`rgssxp-ruby.exe`)로 분석합니다.
+
+```powershell
+python -B scripts/check_scripts.py "LOCAL_ORIGINAL_PROJECT"
+```
+
+결과는 `089_8_direction_movement.rb:4: info [legacy-call] ...` 형식입니다. 파일 이름은 `sync_scripts.py export`가 만드는 파일과 같습니다. 마지막 줄에는 `migrate_project.py`가 이 프로젝트를 그대로 받는지, `--custom-scripts`가 필요한지, 거부하는지를 보여 줍니다. 오류가 있으면 종료 코드 1을 반환하고, `--json`으로 결과를 JSON으로 받을 수 있습니다. 변환한 프로젝트를 지정하면 `migration/manifest.json`의 변환 결과를 기본 스크립트로 인정합니다.
+
+| 수준 | 검사 항목 |
+|---|---|
+| error | Ruby 4 구문 오류(`when x:`·`if x:` 형식, `rescue` 밖 `retry`에는 수정 방법 표시), `Fixnum`·`Bignum`, `jcode`·`kconv`·`nkf` require, UTF-8이 아닌 스크립트 |
+| warning | 수정된 기본 스크립트(변환 거부), `$KCODE`, `?a` 문자 리터럴, `str[n].chr`, 인자 없는 `.type`, 와이드 화면·120Hz 보정 메서드 덮어쓰기, `Graphics.frame_count`·`frame_rate` 사용 |
+| info | 런타임이 자동 수리하는 `foo (a, b)` 호출, alias로 감싼 보정 메서드 재정의, 그 밖의 require |
+
+정적 검사이므로 warning은 실제 문제가 아닐 수 있습니다. 반대로 `Hash#index`, `String#each`, 정수 키 Hash의 순회 순서 차이처럼 값의 종류를 알아야 하는 문제는 찾지 못합니다. 실행 결과는 변환 후 `rgssxp.log`에서 함께 확인하세요. Ruby 빌드 없이 기본·사용자 스크립트 구분만 보려면 `--no-ruby`를 지정합니다.
+
 ### 1. 원본을 보존하고 새 복사본 만들기
 
 `LOCAL_ORIGINAL_PROJECT`는 원본 프로젝트 폴더, `NEW_PROJECT`는 **아직 존재하지 않는 출력 폴더**로 바꿉니다. 원본에 DLL이나 스크립트를 직접 덮어쓰지 마세요.
