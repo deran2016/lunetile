@@ -216,6 +216,26 @@ python -B scripts/sync_scripts.py import "PROJECT_SCRIPTS" "PROJECT"
 
 RPG Maker XP는 열려 있는 동안 메모리의 스크립트로 `Scripts.rxdata`를 다시 저장합니다. 그래서 `import`는 `RPGXP.exe`가 실행 중이면 중단합니다. 내보낸 뒤 에디터에서 `Scripts.rxdata`가 바뀌었으면 `import`가, 내보낸 파일을 고친 뒤 아직 가져오지 않았으면 `export`가 중단합니다. 다른 쪽 변경을 버리려면 `--force`를 지정합니다. 스크립트가 CP949·CP932로 저장된 프로젝트는 `export`에 `--encoding CP949` 또는 `--encoding CP932`를 지정합니다. 내보낸 파일은 UTF-8로 변환되고, 가져올 때 원래 인코딩으로 되돌립니다.
 
+### 4. 플레이어용 ZIP 만들기
+
+변환한 XP 프로젝트는 `package_game.py`로 배포 ZIP을 만들 수 있습니다. 프로젝트는 바꾸지 않습니다.
+
+```powershell
+python -B scripts/package_game.py "NEW_PROJECT" "MyGame-1.0.zip"
+```
+
+ZIP에는 `Game.exe`, `Game.ini`, `Lunetile.dll`, `Game.rgssad`(있으면), `Data/*.rxdata`, `Graphics`·`Audio`의 그래픽·음악 파일, `Fonts`의 글꼴, `LICENSE`와 `licenses/` 고지, 생성한 `README.txt`가 들어갑니다. `Saves/`, `rgssxp.log`, `migration/`, `.bak` 백업, 저장 중 임시 파일, `Game.rxproj`, 그 밖의 파일은 넣지 않고 이유를 보고합니다. 더 넣을 파일이나 폴더는 `--include PATH`로 지정합니다. ZIP 안의 최상위 폴더 이름은 ZIP 이름을 따르며 `--name`으로 바꿀 수 있습니다. 같은 입력과 이름이면 같은 바이트의 ZIP이 만들어집니다(`SOURCE_DATE_EPOCH`로 파일 시각 지정 가능).
+
+데이터와 스크립트가 쓰는 그래픽·음악은 런타임과 같은 순서로 찾습니다. 프로젝트(`Game.rgssad` 포함)를 먼저 보고, 다음으로 `Game.ini`의 `RTP1`~`RTP3`에 지정한 RTP를 봅니다.
+
+| 결과 | 의미 |
+|---|---|
+| error: not found | 프로젝트와 RTP 어디에도 없음. 플레이 중 오류가 납니다 |
+| warning: RTP only | RTP에만 있음. 플레이어 PC에도 같은 RTP가 설치되어 있어야 합니다 |
+| note: not named | 데이터·스크립트 문자열에 이름이 없는 파일. 스크립트가 이름을 계산해 쓸 수 있으므로 지우지 않고 보고만 합니다 |
+
+검사 대상은 데이터베이스·타일셋·시스템 설정·맵 BGM과 이벤트 그래픽, 이벤트 명령(그림 표시, BGM·BGS·ME·SE 재생, 윈도우 스킨, 트랜지션, 파노라마·포그·배틀백 변경, 액터 그래픽 변경, 이동 경로의 그래픽 변경·SE)입니다. 스크립트는 `RPG::Cache.picture("이름")`, `"Graphics/…"`, `"Audio/…"`처럼 문자열로 적힌 이름만 찾습니다. 전체 결과는 ZIP 옆 `<ZIP 이름>.report.json`에 기록합니다. `--strict`를 지정하면 찾지 못한 리소스가 있을 때 종료 코드 1을 반환합니다. `--no-assets`는 Ruby 없이 묶기만 합니다. `Game.rgssad`를 새로 만들거나 암호화하지 않으며, 기존 archive는 그대로 넣습니다.
+
 ## 와이드 화면
 
 Release ZIP은 1280×720 맵·메뉴·메시지·전투 배치를 적용한 template입니다. 작은 맵은 중앙에 표시하고, 타이틀·전투 배경은 비율을 유지해 채웁니다. 글자·캐릭터의 기본 픽셀 크기는 유지합니다.

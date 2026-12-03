@@ -152,20 +152,24 @@ def syntax_check(entries,replacements,ruby,directory):
  (directory/'migration/syntax-check.txt').write_text(result.stdout+result.stderr,encoding='utf-8')
  if result.returncode:raise MigrationError('Ruby 4 syntax check failed: '+result.stderr)
 
+def rpg_declarations():
+ """Ruby source declaring every RPG:: data class from rpg_schema.json, for Marshal.load in helper scripts."""
+ schema=json.loads((ROOT/'src/runtime/rpg_schema.json').read_text())
+ declarations=['module RPG; end']
+ for name in schema:
+  declarations.append('class '+name+'; end')
+  declarations.append(name+'.class_eval { attr_accessor '+','.join(':'+field for field in schema[name])+' }')
+ return '\n'.join(declarations)+'\n'
+
 def inspect_data(source,archive,ruby,staging,project,data_encoding):
  inspection=staging/'inspection';inspection.mkdir()
  if archive:
   files=[(name.rsplit(b'/',1)[-1].decode('utf-8'),archive.read(name)) for name in archive.entries if name.startswith(b'data/') and name.endswith(b'.rxdata') and name!=b'data/scripts.rxdata']
  else:files=[(path.name,path.read_bytes()) for path in (source/'Data').glob('*.rxdata') if path.name!='Scripts.rxdata']
  for name,raw in files:(inspection/name).write_bytes(raw)
- schema=json.loads((ROOT/'src/runtime/rpg_schema.json').read_text())
- declarations=['module RPG; end']
- for name in schema:
-  declarations.append('class '+name+'; end')
-  declarations.append(name+'.class_eval { attr_accessor '+','.join(':'+field for field in schema[name])+' }')
  checker=staging/'check-data.rb'
  setup="module RGSSXP; DATA_ENCODING = ARGV[1]=='ASCII' ? 'UTF-8' : ARGV[1]; end\n"
- checker.write_text('\n'.join(declarations)+'\n'+setup+(ROOT/'src/runtime/text.rb').read_text()+'\n'+(ROOT/'scripts/check_project_data.rb').read_text(),encoding='utf-8')
+ checker.write_text(rpg_declarations()+setup+(ROOT/'src/runtime/text.rb').read_text()+'\n'+(ROOT/'scripts/check_project_data.rb').read_text(),encoding='utf-8')
  changes=staging/'text-changes.rxdata'
  result=subprocess.run([str(ruby),'--disable-gems',str(checker),str(inspection),data_encoding or 'ASCII',str(changes)],capture_output=True,text=True,encoding='utf-8',errors='replace')
  (project/'migration/data-inspection.txt').write_text(result.stdout+result.stderr,encoding='utf-8')
