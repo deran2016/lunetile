@@ -1,12 +1,10 @@
+"""`lunetile package`: player ZIP and asset report for a converted XP project."""
 import hashlib,json,shutil,subprocess,sys,tempfile,unittest,zipfile,zlib
 from pathlib import Path
-from unittest import mock
-ROOT=Path(__file__).resolve().parents[1]
+from lunetile_cli import AVAILABLE,ROOT,SKIP_REASON,run
 sys.path.insert(0,str(ROOT/'scripts'))
-import package_game
-from package_game import PackageError,package
 from migrate_project import RUNTIME_BIN,rpg_declarations
-from sync_scripts import build
+from rxdata import build
 
 DLL=RUNTIME_BIN/'Lunetile.dll'
 RUBY=RUNTIME_BIN/'rgssxp-ruby.exe'
@@ -34,6 +32,19 @@ map = RPG::Map.new; map.autoplay_bgm = false; map.bgm = audio('not_played'); map
 File.binwrite("#{dir}/Map001.rxdata", Marshal.dump(map))
 '''
 
+class PackageError(Exception):pass
+
+def package(project,output,includes=(),name=None,ruby=True,rtp=None):
+ """Run the CLI; returns the report or raises PackageError with its message."""
+ arguments=['package',project,output]
+ for item in includes:arguments+=['--include',item]
+ if name:arguments+=['--name',name]
+ if not ruby:arguments.append('--no-assets')
+ result=run(*arguments,env={'LUNETILE_RTP_PATHS':';'.join(f'{key}={value}' for key,value in (rtp or {}).items())})
+ if result.returncode:raise PackageError(result.stderr)
+ return json.loads(Path(str(output)+'.report.json').read_text(encoding='utf-8'))
+
+@unittest.skipUnless(AVAILABLE,SKIP_REASON)
 class PackageBase(unittest.TestCase):
  def setUp(self):
   if not DLL.is_file():self.skipTest('runtime DLL not built')
@@ -80,7 +91,7 @@ class PackagingTests(PackageBase):
   with self.assertRaisesRegex(PackageError,'refusing to overwrite'):package(self.project,self.dir/'out.zip',ruby=False)
   with self.assertRaisesRegex(PackageError,'outside the project'):package(self.project,self.project/'in.zip',ruby=False)
   self.ini('RGSS104E.dll')
-  with self.assertRaisesRegex(PackageError,'migrate_project.py first'):package(self.project,self.dir/'y.zip',ruby=False)
+  with self.assertRaisesRegex(PackageError,'lunetile migrate first'):package(self.project,self.dir/'y.zip',ruby=False)
   self.assertFalse((self.dir/'y.zip').exists())
 
 @unittest.skipUnless(RUBY.is_file(),'runtime Ruby helper not built')
@@ -92,8 +103,7 @@ class AssetTests(PackageBase):
   self.assertEqual(result.returncode,0,result.stderr)
   self.touch('Graphics/Titles/title.png','Graphics/Characters/hero.png','Graphics/Pictures/SIGN.PNG','Graphics/Pictures/extra.png','Audio/BGM/theme.mid','Graphics/Battlers/용사.png')
   rtp=self.dir/'rtp';(rtp/'Graphics/Windowskins').mkdir(parents=True);(rtp/'Graphics/Windowskins/skin.png').write_bytes(b'x')
-  with mock.patch.object(package_game,'rtp_path',lambda name:rtp if name=='Standard' else None):
-   assets=package(self.project,self.dir/'out.zip')['assets']
+  assets=package(self.project,self.dir/'out.zip',rtp={'Standard':rtp})['assets']
   self.assertEqual(sorted((row['folder'],row['name']) for row in assets['missing']),[('Graphics/Characters','ghost'),('Graphics/Characters','npc'),('Graphics/Pictures','from_script')])
   self.assertEqual([(row['folder'],row['name']) for row in assets['rtp_only']],[('Graphics/Windowskins','skin')])
   self.assertEqual(assets['unused'],['Graphics/Pictures/extra.png'])
@@ -104,9 +114,8 @@ class AssetTests(PackageBase):
   readme=zipfile.ZipFile(self.dir/'out.zip').read('out/README.txt').decode()
   self.assertIn('needs the RPG Maker XP RTP (Standard)',readme)
  def test_cli_strict_exit_code(self):
-  command=[sys.executable,'-B',str(ROOT/'scripts/package_game.py'),str(self.project)]
-  relaxed=subprocess.run(command+[str(self.dir/'a.zip')],capture_output=True,text=True)
-  strict=subprocess.run(command+[str(self.dir/'b.zip'),'--strict'],capture_output=True,text=True)
+  relaxed=run('package',self.project,self.dir/'a.zip',env={'LUNETILE_RTP_PATHS':''})
+  strict=run('package',self.project,self.dir/'b.zip','--strict',env={'LUNETILE_RTP_PATHS':''})
   self.assertEqual(relaxed.returncode,0,relaxed.stderr);self.assertIn('from_script not found',relaxed.stdout)
   self.assertEqual(strict.returncode,1,strict.stderr)
 

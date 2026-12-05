@@ -1,5 +1,27 @@
 # 독립 저장소 분리 검증
 
+## 2026-12-05 Lunetile 도구 (Rust 단일 exe)
+
+`tools/studio/`에 XP 변환·스크립트 검사·스크립트 동기화·배포 ZIP 만들기를 Rust로 옮겼습니다. 그림 화면 도구 `lunetile-studio.exe`(릴리스 이름 `Lunetile-Tools.exe`)와 명령줄 도구 `lunetile.exe`는 정적 CRT로 빌드했고, 둘 다 `VCRUNTIME140`·`MSVCP140`·`api-ms-win-crt-*`를 import하지 않습니다. `sync_scripts.py`·`check_scripts.py`·`package_game.py`는 지웠고, 해당 테스트는 `lunetile` CLI를 대상으로 바꿨습니다. VX Ace 변환과 런타임 검증 스크립트가 쓰는 `migrate_project.py`는 기준 구현으로 남겼습니다.
+
+| 명령 | 결과 |
+|---|---|
+| `cargo test --locked --manifest-path tools/studio/Cargo.toml` | 23 passed |
+| `cargo build --locked --release --manifest-path tools/studio/Cargo.toml -p lunetile -p lunetile-studio` | 성공 |
+| `py -3.13 -X utf8 -B -m unittest discover -s tests` | 266 tests OK |
+| `tests/test_studio_parity.py` | template-xp 기본·`--widescreen`·`--high-refresh`·둘 다·`--custom-scripts` 변환 결과 트리 전체가 Python과 바이트 단위로 같음, 거부 사례 메시지 같음 |
+
+삭제 전 같은 비교로 검사 보고서 JSON, 스크립트 내보내기·가져오기 결과, 배포 ZIP 바이트와 보고서도 Python과 같음을 확인했습니다.
+
+| 파일 | SHA-256 |
+|---|---|
+| `lunetile-studio.exe` | `5c49de5daa08f2cb3629536473130c5acb6073d571b8a88b5ce5a7c588e6b200` |
+| `lunetile.exe` | `87de76493d377eedc33e7ecd5490f73e1a9d53ff869b49d765dd489a1e9cdaf7` |
+| 내장한 `Lunetile.dll` | `ea2d6b78ef0ba8fd98a40d65e3a2319614aa2565b89d2f6a93148549b3847373` |
+| 내장한 `rgssxp-ruby.exe` | `59a04d7eb75a5ee77db88572254f5ad2166fb516f5739e258d9a2bc6a22e38a5` |
+
+수동 확인: 그림 화면에서 template-xp 복사본을 열어 검사(초록) → 바꾸기 → 완료 화면까지 진행했습니다. [친구에게 보낼 파일 만들기]는 실제 바탕화면에 파일을 만들므로 화면에서는 누르지 않았고, ZIP 결과는 위 비교로만 확인했습니다. VC++ 재배포 패키지가 없는 PC, Windows Sandbox, 전체 `package_template.py` 실행(CI에서 수행)은 아직 확인하지 않았습니다.
+
 ## 2026-12-05 정적 CRT: Visual C++ x86 런타임 설치 불필요
 
 `Lunetile.dll`·`LunetileVXA.dll`·`rgssxp-ruby.exe`를 정적 MSVC CRT(`/MT`)로 빌드합니다. 변환한 게임을 하는 사람과 앞으로 나올 GUI 도구 모두 Microsoft Visual C++ x86 재배포 패키지를 설치할 필요가 없습니다.

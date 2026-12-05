@@ -56,7 +56,7 @@ def transform(entries,widescreen=False,high_refresh=False,custom_scripts=False):
   if widescreen or high_refresh:raise MigrationError('--custom-scripts cannot be combined with --widescreen or --high-refresh')
   custom=set(custom_block(entries,len(baseline['scripts'])))
  helper_index=len(entries)-2 if not custom_scripts and len(entries)==len(baseline['scripts'])+1 else None
- if len(entries)-len(custom)!=len(baseline['scripts']) and helper_index is None:raise MigrationError('Unreviewed script collection: expected 90 stock entries or the exact legacy bootstrap above Main; use --custom-scripts to keep user scripts above Main; run scripts/check_scripts.py to list problems in them')
+ if len(entries)-len(custom)!=len(baseline['scripts']) and helper_index is None:raise MigrationError('Unreviewed script collection: expected 90 stock entries or the exact legacy bootstrap above Main; use --custom-scripts to keep user scripts above Main; run lunetile check to list problems in them')
  if helper_index is not None and entries[helper_index].source().replace(b'\r\n',b'\n') not in [body.encode() for body in legacy['bootstrap_sources']]:raise MigrationError(f'Script {helper_index}: unreviewed extra script; expected exact legacy pacing bootstrap above Main')
  replacements={};mapping=[]
  stock_index=0

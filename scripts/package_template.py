@@ -1,13 +1,27 @@
 """Convert the supplied template into a playable project distribution."""
 import argparse,hashlib,json,shutil,subprocess,tempfile
 from pathlib import Path
-from migrate_project import migrate
 from optimize_template_scripts import optimize
 
 ASSETS={'Data':{'.rxdata'},'Graphics':{'.png','.jpg','.jpeg','.bmp'},'Audio':{'.ogg','.wav','.mp3','.wma','.mid','.midi'}}
 ROOT=Path(__file__).resolve().parents[1]
 
 def digest(path):return hashlib.sha256(path.read_bytes()).hexdigest()
+
+def lunetile_cli():
+ """The Rust converter players' builds use (tools/studio); LUNETILE_CLI overrides it."""
+ import os
+ if os.environ.get('LUNETILE_CLI'):return Path(os.environ['LUNETILE_CLI'])
+ return ROOT/'tools/studio/target/release/lunetile.exe'
+
+def migrate(source,output,dll,ruby,data_encoding=None,widescreen=False,high_refresh=False):
+ """Convert with `lunetile migrate`, using the verified runtime DLL and Ruby helper given here."""
+ command=[str(lunetile_cli()),'migrate',str(source),str(output),'--dll',str(dll),'--ruby',str(ruby)]
+ if data_encoding:command+=['--data-encoding',data_encoding]
+ if widescreen:command.append('--widescreen')
+ if high_refresh:command.append('--high-refresh')
+ result=subprocess.run(command,capture_output=True,text=True,encoding='utf-8',errors='replace')
+ if result.returncode:raise ValueError('lunetile migrate failed: '+(result.stderr or result.stdout).strip())
 
 def expand_map(project,ruby,staging):
  files=('Data/Map001.rxdata','Data/System.rxdata')

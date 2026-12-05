@@ -63,6 +63,15 @@ jobs:
         run: |
           $ruby = (Get-Command ruby.exe -ErrorAction Stop).Source
           & ./scripts/build_runtime.ps1 -BaseRuby $ruby
+      - name: Build and test Lunetile tools
+        # The tools embed the runtime just built, so they build after it and before the
+        # unit tests, which compare them with the Python converter.
+        run: |
+          rustup toolchain install 1.94.0 --profile minimal
+          cargo test --locked --manifest-path tools/studio/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { throw 'cargo test failed' }
+          cargo build --locked --release --manifest-path tools/studio/Cargo.toml -p lunetile -p lunetile-studio
+          if ($LASTEXITCODE -ne 0) { throw 'cargo build failed' }
       - name: Verify CI build
         run: python -X utf8 -B scripts/verify_ci.py build/ci-verification
       - name: Verify VX Ace runtime
@@ -83,7 +92,8 @@ jobs:
           Compress-Archive -Path build/lunetile-template-vxa-windows-x86 -DestinationPath dist/lunetile-template-vxa-windows-x86.zip
           Compress-Archive -Path build/lunetile-template-vxa-diagnostics -DestinationPath dist/lunetile-template-vxa-diagnostics.zip
           Copy-Item build/lunetile-vxa-editor-fix.zip,build/lunetile-vxa-speed-fix.zip,build/lunetile-xp-speed-fix.zip,build/lunetile-xp-editor-fix.zip dist/
-          $checksums = foreach ($asset in @('lunetile-template-xp-windows-x86.zip','lunetile-template-xp-diagnostics.zip','lunetile-template-vxa-windows-x86.zip','lunetile-template-vxa-diagnostics.zip','lunetile-vxa-editor-fix.zip','lunetile-vxa-speed-fix.zip','lunetile-xp-speed-fix.zip','lunetile-xp-editor-fix.zip')) {
+          Copy-Item tools/studio/target/release/lunetile-studio.exe dist/Lunetile-Tools.exe
+          $checksums = foreach ($asset in @('Lunetile-Tools.exe','lunetile-template-xp-windows-x86.zip','lunetile-template-xp-diagnostics.zip','lunetile-template-vxa-windows-x86.zip','lunetile-template-vxa-diagnostics.zip','lunetile-vxa-editor-fix.zip','lunetile-vxa-speed-fix.zip','lunetile-xp-speed-fix.zip','lunetile-xp-editor-fix.zip')) {
             $hash = (Get-FileHash (Join-Path dist $asset) -Algorithm SHA256).Hash.ToLowerInvariant()
             "$hash  $asset"
           }
@@ -157,12 +167,13 @@ jobs:
           New lunetile-xp-editor-fix.zip provides that block for projects converted with alpha.17 or earlier.
           alpha.17 fixes remain: XP user scripts added after conversion (display state isolation, Ruby 1.8 call repair, extra save objects) and the --custom-scripts converter option.
 
-          Download lunetile-template-xp-windows-x86.zip or lunetile-template-vxa-windows-x86.zip and run Game.exe. Requires Windows 11 x64, Visual C++ x86 runtime and the matching engine RTP (not bundled).
+          Lunetile-Tools.exe converts an RPG Maker XP game folder without installing anything: drop the folder on the window, press Convert, then Play or Make a file to share. Windows may show a SmartScreen warning because the file is not signed yet: choose More info, then Run anyway.
+          Download lunetile-template-xp-windows-x86.zip or lunetile-template-vxa-windows-x86.zip and run Game.exe. Requires Windows 11 x64 and the matching engine RTP (not bundled); no Visual C++ runtime install is needed.
           Existing converted XP projects: back up the project and Saves, then replace Lunetile.dll from lunetile-xp-speed-fix.zip. Saving in the RPG Maker XP editor resets Game.ini Library to RGSS104E.dll; newly converted projects restore Library=Lunetile.dll and restart Game.exe automatically. For older conversions, add LunetileEditorFix.rb from lunetile-xp-editor-fix.zip as the first script entry.
           Read docs/releases/v0.1.0-alpha.18.md in the source repository for behavior, upgrade instructions and validation boundaries.
 
           CI checks both launcher ABI contracts, existing regression coverage and actual XP/VXA controls/save/recovery/restart scenarios. SHA256SUMS.txt verifies the ZIPs.
           Arbitrary user scripts, their 120 Hz pacing and 1280x720 layout, and complete campaigns are not certified.
           EOF
-          gh release create "$RELEASE_TAG" lunetile-template-xp-windows-x86.zip lunetile-template-xp-diagnostics.zip lunetile-template-vxa-windows-x86.zip lunetile-template-vxa-diagnostics.zip lunetile-vxa-editor-fix.zip lunetile-vxa-speed-fix.zip lunetile-xp-speed-fix.zip lunetile-xp-editor-fix.zip SHA256SUMS.txt --verify-tag --draft --prerelease --title "Lunetile $RELEASE_TAG" --notes-file release-notes.md
+          gh release create "$RELEASE_TAG" Lunetile-Tools.exe lunetile-template-xp-windows-x86.zip lunetile-template-xp-diagnostics.zip lunetile-template-vxa-windows-x86.zip lunetile-template-vxa-diagnostics.zip lunetile-vxa-editor-fix.zip lunetile-vxa-speed-fix.zip lunetile-xp-speed-fix.zip lunetile-xp-editor-fix.zip SHA256SUMS.txt --verify-tag --draft --prerelease --title "Lunetile $RELEASE_TAG" --notes-file release-notes.md
           gh release edit "$RELEASE_TAG" --draft=false --latest=false

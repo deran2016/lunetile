@@ -56,7 +56,7 @@ def main():
  shutil.copy2(helper,out/helper.name)
  (out/'ruby-helper.json').write_text(json.dumps(helper_info,indent=2)+'\n')
  scripts=out/'scripts';scripts.mkdir()
- for name in ('migrate_project.py','rxdata.py','inspect_runtime.py','rgssad.py','check_project_data.rb','widescreen.py','high_refresh.py','sync_scripts.py','check_scripts.py','check_scripts.rb','package_game.py','list_game_assets.rb'):shutil.copy2(ROOT/'scripts'/name,scripts/name)
+ for name in ('migrate_project.py','rxdata.py','inspect_runtime.py','rgssad.py','check_project_data.rb','widescreen.py','high_refresh.py'):shutil.copy2(ROOT/'scripts'/name,scripts/name)
  resources=out/'src/runtime';resources.mkdir(parents=True)
  for name in ('stock_scripts.json','migration_rules.json','rpg_schema.json','text.rb','abi.json','legacy_pacing.json','widescreen.rb','stock_timing.rb','script_compat.rb','xp_entry.rb'):shutil.copy2(ROOT/'src/runtime'/name,resources/name)
  shutil.copytree(ROOT/'docs',out/'docs')

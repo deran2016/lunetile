@@ -8,7 +8,7 @@
 
 **Lunetile**(루네타일)은 고전 타일 기반 RPG를 위한 독립 런타임 프로젝트입니다. 이름은 달을 뜻하는 *lune*과 *tile*을 합쳤습니다.
 
-[다운로드·실행](#게임-프로젝트-다운로드와-자동-릴리스) · [원본 RGSS 대비](#원본-rgss-대비-alpha16) · [프로젝트 변환](#프로젝트-변환과-실행) · [빌드](#빌드) · [문서](#저장소-구조와-문서)
+[Lunetile 도구](#lunetile-도구-설치-없이-게임-바꾸기) · [다운로드·실행](#게임-프로젝트-다운로드와-자동-릴리스) · [원본 RGSS 대비](#원본-rgss-대비-alpha16) · [프로젝트 변환](#프로젝트-변환과-실행) · [빌드](#빌드) · [문서](#저장소-구조와-문서)
 
 일상 검증은 `python -X utf8 -B scripts/verify_runtime.py NEW_OUTPUT`의 빠른 모드를 사용합니다. 일반 릴리스와 정밀 성능 비교, 결과 재사용 조건은 [검증 실행 안내](docs/VERIFICATION.md)를 참고하세요. 기존 네 인자 상세 검증 명령은 유지합니다.
 
@@ -21,6 +21,22 @@ RPG Maker XP의 기존 32비트 실행기와 RGSS 인터페이스를 대상으�
 > **개발 단계:** 검토된 기본 스크립트 범위의 실험적 런타임입니다. 원본 게임의 백업을 보관하고 별도 복사본에서 사용하세요.
 
 Lunetile은 RPG Maker의 공식 제품이 아니며 해당 제품의 개발사·권리자와 제휴하거나 승인을 받은 프로젝트가 아닙니다. 제품명은 호환 대상을 설명하기 위해 사용합니다. 자체 엔진 파일명은 **`Lunetile.dll`**이며 변환본의 `Game.ini`에서 `Library=Lunetile.dll`로 선택합니다. RGSS 함수 이름, 기존 코드명 `RGSSXP`, `rgssxp-ruby.exe`, `Saves/RGSSXP`는 인터페이스·도구·저장 형식의 호환성을 위해 유지합니다.
+
+## Lunetile 도구: 설치 없이 게임 바꾸기
+
+**`Lunetile-Tools.exe`** 하나로 RPG Maker XP 게임을 Lunetile 게임으로 바꿉니다. Python·Ruby·Visual C++ 런타임을 설치하지 않아도 됩니다. 릴리스 페이지에서 받아 더블클릭하세요.
+
+1. **게임 폴더를 창에 끌어다 놓습니다.** `Game.exe`가 있는 폴더입니다. [폴더 고르기]를 눌러도 되고, 폴더를 exe 아이콘에 끌어다 놓아도 됩니다.
+2. **신호등을 확인합니다.** 초록은 바로 바꿀 수 있고, 노랑은 직접 넣은 스크립트가 있어 그대로 옮긴다는 뜻입니다. 빨강은 이유를 쉬운 문장으로 보여 줍니다. [자세히 보기]에는 도와줄 사람이 볼 기술 정보가 있습니다.
+3. 글자 방식이 여러 가지로 읽히는 게임이면 **글자가 제대로 보이는 쪽을 누릅니다.**
+4. **[바꾸기]를 누릅니다.** 원래 게임은 그대로 두고, 옆에 `게임이름 (Lunetile)` 폴더를 새로 만듭니다.
+5. **[게임 해 보기]**로 바로 실행하거나, **[친구에게 보낼 파일 만들기]**로 바탕화면에 ZIP을 만듭니다. 플레이어 PC에 RTP가 필요하면 함께 알려 줍니다.
+
+[고급 설정]에서 와이드 화면(1280×720)과 120Hz를 켤 수 있습니다. 이미 바꾼 게임을 넣으면 실행·ZIP 만들기 화면으로 바로 가고, 스크립트를 `.rb` 파일로 꺼내 고친 뒤 다시 넣을 수 있습니다. 화면 오른쪽 위에서 영어로 바꿀 수 있습니다.
+
+**Windows의 보호 경고:** 아직 코드 서명이 없어 처음 실행할 때 "Windows의 PC 보호" 창이 뜰 수 있습니다. [추가 정보]를 누른 뒤 [실행]을 누르세요. 받은 파일이 맞는지는 `SHA256SUMS.txt`와 `Get-FileHash Lunetile-Tools.exe -Algorithm SHA256` 결과를 비교해 확인할 수 있습니다.
+
+현재 RPG Maker XP 게임만 바꿉니다. VX Ace는 [VX Ace 안내](docs/VXA.md)의 명령줄 변환기를 사용하세요. 도구는 실행할 때 내장한 `Lunetile.dll`과 검사 도우미를 `%LOCALAPPDATA%\Lunetile\tools\`에 풀어 해시를 확인한 뒤 사용합니다.
 
 ## 원본 RGSS 대비 alpha.16
 
@@ -82,11 +98,11 @@ Lunetile은 RPG Maker의 공식 제품이 아니며 해당 제품의 개발사·
 | Visual Studio 2022 C++ 빌드 도구 | x86/x64 C++ 구성 요소와 Windows SDK 필요 |
 | CMake 3.24 이상 | 네이티브 런타임 구성·빌드 |
 | Python 3.12 | 빌드 보조, 프로젝트 변환 및 검사 |
+| Rust 1.94.0 (`x86_64-pc-windows-msvc`) | `tools/studio/`의 Lunetile 도구 빌드. `rust-toolchain.toml`로 고정 |
 | Ruby 3.1 이상 | Ruby 소스 빌드용 부트스트랩 실행기. 검증에는 MSYS2 Ruby 3.4.10 사용 |
 | PowerShell, `tar.exe` | 빌드 스크립트 실행과 소스 압축 해제. 통신 검사의 테스트 인증서 생성에는 PowerShell 7 (`pwsh`) 필요 |
-| Microsoft Visual C++ x86 런타임 | 생성된 DLL 실행 |
 
-`python`, `cmake.exe`, `tar.exe`를 PATH에서 실행할 수 있어야 합니다. 최초 빌드에는 고정된 의존 소스를 다운로드할 네트워크 연결이 필요합니다. 부트스트랩 Ruby는 빌드 도구로만 사용하며 게임 실행에 별도로 필요하지 않습니다.
+`python`, `cmake.exe`, `tar.exe`를 PATH에서 실행할 수 있어야 합니다. DLL과 `rgssxp-ruby.exe`, Lunetile 도구는 C++ 런타임을 정적으로 링크하므로 실행할 때 Visual C++ 런타임을 설치하지 않아도 됩니다. 최초 빌드에는 고정된 의존 소스를 다운로드할 네트워크 연결이 필요합니다. 부트스트랩 Ruby는 빌드 도구로만 사용하며 게임 실행에 별도로 필요하지 않습니다.
 
 ## 게임 프로젝트 다운로드와 자동 릴리스
 
@@ -103,7 +119,7 @@ RPG Maker XP 편집기에서 변환본을 저장하면 `Game.ini`가 `Library=RG
 
 브라우저만 시험하려면 [alpha.15 오프라인 예제](docs/releases/v0.1.0-alpha.15.md)를 사용할 수 있습니다. 자체 HTML을 사용해 인터넷·RTP 없이 실행되며, Microsoft Visual C++ x86·WebView2 Evergreen Runtime은 필요합니다. API는 [브라우저 안내](docs/BROWSER.md)를 참고하세요.
 
-**필수 설치:** Windows 11 x64 확인 환경, Microsoft Visual C++ x86 런타임, **XP Standard RTP 또는 VX Ace RTP**. 템플릿의 Graphics·Audio 폴더는 비어 있으며 설치된 RTP를 사용합니다. RTP는 ZIP에 포함하지 않습니다. 영문 Windows의 XP 실행기는 영문 경로에 압축을 푸세요. 기존 ANSI 실행기는 시스템 코드페이지로 표현할 수 없는 경로를 읽지 못합니다.
+**필수 설치:** Windows 11 x64 확인 환경, **XP Standard RTP 또는 VX Ace RTP**. 템플릿의 Graphics·Audio 폴더는 비어 있으며 설치된 RTP를 사용합니다. RTP는 ZIP에 포함하지 않습니다. 영문 Windows의 XP 실행기는 영문 경로에 압축을 푸세요. 기존 ANSI 실행기는 시스템 코드페이지로 표현할 수 없는 경로를 읽지 못합니다.
 
 - 원본 `template-xp/`는 보존하고 별도 복사본만 변환합니다.
 - 개인 세이브·로그·원본 RGSS DLL은 배포하지 않습니다. 새 저장은 XP `Saves/RGSSXP/`, VX Ace `Saves/LunetileVXA/`에 생성됩니다.
@@ -137,19 +153,33 @@ powershell -NoProfile -File scripts/build_runtime.ps1 -BaseRuby "BOOTSTRAP_RUBY_
 | `build/runtime-deps/` | 의존 소스와 다운로드 캐시 |
 | `build/runtime-ruby-x86/` | Ruby 빌드 결과와 검사 기록 |
 
+Lunetile 도구는 런타임을 빌드한 뒤 만듭니다. 빌드할 때 `build/runtime-native/bin/Release/`의 `Lunetile.dll`·`rgssxp-ruby.exe`를 exe 안에 넣으므로, 런타임을 다시 빌드하면 도구도 다시 빌드하세요.
+
+```powershell
+cargo test --locked --manifest-path tools/studio/Cargo.toml
+cargo build --locked --release --manifest-path tools/studio/Cargo.toml -p lunetile -p lunetile-studio
+```
+
+| 출력 | 용도 |
+|---|---|
+| `tools/studio/target/release/lunetile-studio.exe` | 그림 화면 도구. 릴리스에서는 `Lunetile-Tools.exe` |
+| `tools/studio/target/release/lunetile.exe` | 같은 기능의 명령줄 도구(`migrate`·`check`·`sync`·`package`). CI와 템플릿 패키징에 사용 |
+
 버전·해시는 `src/runtime/ruby.lock.json`, `src/runtime/dependencies.lock.json`에 고정되어 있습니다. 자세한 구성은 [외부 라이브러리 안내](docs/RUNTIME_THIRD_PARTY.md)를 참고하세요.
 
 ## 프로젝트 변환과 실행
 
 ### 0. 사용자 스크립트 미리 검사하기
 
-변환 전에 `check_scripts.py`로 스크립트 문제를 확인할 수 있습니다. 프로젝트와 스크립트 파일은 바꾸지 않습니다. 기본 스크립트는 이름과 검토된 원본 해시로 구분하고, 나머지 스크립트는 런타임과 같은 Ruby 4(`rgssxp-ruby.exe`)로 분석합니다.
+아래 명령의 `lunetile`은 [빌드](#빌드)에서 만든 `tools/studio/target/release/lunetile.exe`입니다. Lunetile 도구 화면도 같은 기능을 사용합니다.
+
+변환 전에 `lunetile check`로 스크립트 문제를 확인할 수 있습니다. 프로젝트와 스크립트 파일은 바꾸지 않습니다. 기본 스크립트는 이름과 검토된 원본 해시로 구분하고, 나머지 스크립트는 런타임과 같은 Ruby 4(`rgssxp-ruby.exe`)로 분석합니다.
 
 ```powershell
-python -B scripts/check_scripts.py "LOCAL_ORIGINAL_PROJECT"
+lunetile check "LOCAL_ORIGINAL_PROJECT"
 ```
 
-결과는 `089_8_direction_movement.rb:4: info [legacy-call] ...` 형식입니다. 파일 이름은 `sync_scripts.py export`가 만드는 파일과 같습니다. 마지막 줄에는 `migrate_project.py`가 이 프로젝트를 그대로 받는지, `--custom-scripts`가 필요한지, 거부하는지를 보여 줍니다. 오류가 있으면 종료 코드 1을 반환하고, `--json`으로 결과를 JSON으로 받을 수 있습니다. 변환한 프로젝트를 지정하면 `migration/manifest.json`의 변환 결과를 기본 스크립트로 인정합니다.
+결과는 `089_8_direction_movement.rb:4: info [legacy-call] ...` 형식입니다. 파일 이름은 `lunetile sync export`가 만드는 파일과 같습니다. 마지막 줄에는 변환기가 이 프로젝트를 그대로 받는지, `--custom-scripts`가 필요한지, 거부하는지를 보여 줍니다. 오류가 있으면 종료 코드 1을 반환하고, `--json`으로 결과를 JSON으로 받을 수 있습니다. 변환한 프로젝트를 지정하면 `migration/manifest.json`의 변환 결과를 기본 스크립트로 인정합니다.
 
 | 수준 | 검사 항목 |
 |---|---|
@@ -166,6 +196,8 @@ python -B scripts/check_scripts.py "LOCAL_ORIGINAL_PROJECT"
 ```powershell
 python -B scripts/migrate_project.py "LOCAL_ORIGINAL_PROJECT" "NEW_PROJECT"
 ```
+
+XP 프로젝트는 같은 옵션으로 `lunetile migrate "LOCAL_ORIGINAL_PROJECT" "NEW_PROJECT"`를 써도 됩니다. 두 변환기는 같은 입력에서 바이트 단위로 같은 결과를 만듭니다(`tests/test_studio_parity.py`). 출력 폴더를 생략하면 원본 옆 `원본이름 (Lunetile)`에 만듭니다.
 
 엔진은 기본적으로 자동 판별하며 `--engine xp` 또는 `--engine vxa`로 명시할 수 있습니다. 프로젝트 파일·INI·검토된 실행기의 식별이 충돌하면 중단합니다. VX Ace에서는 기본 DLL 경로가 `LunetileVXA.dll`로 선택됩니다.
 
@@ -205,11 +237,11 @@ python -B scripts/migrate_project.py "LOCAL_ORIGINAL_PROJECT" "NEW_PROJECT" --cu
 
 ### 3. 외부 편집기로 스크립트 편집하기
 
-RPG Maker XP 스크립트 편집기 대신 VS Code 같은 편집기와 git으로 스크립트를 관리할 수 있습니다. `sync_scripts.py export`는 `Scripts.rxdata`의 각 스크립트를 순서 번호가 붙은 UTF-8 `.rb` 파일로 내보내고, ID·이름·순서·해시를 `_scripts.json`에 기록합니다. 프로젝트 폴더를 지정하면 `Game.ini`의 `Scripts=` 경로를 따릅니다.
+RPG Maker XP 스크립트 편집기 대신 VS Code 같은 편집기와 git으로 스크립트를 관리할 수 있습니다. `lunetile sync export`는 `Scripts.rxdata`의 각 스크립트를 순서 번호가 붙은 UTF-8 `.rb` 파일로 내보내고, ID·이름·순서·해시를 `_scripts.json`에 기록합니다. 프로젝트 폴더를 지정하면 `Game.ini`의 `Scripts=` 경로를 따릅니다.
 
 ```powershell
-python -B scripts/sync_scripts.py export "PROJECT" "PROJECT_SCRIPTS"
-python -B scripts/sync_scripts.py import "PROJECT_SCRIPTS" "PROJECT"
+lunetile sync export "PROJECT" "PROJECT_SCRIPTS"
+lunetile sync import "PROJECT_SCRIPTS" "PROJECT"
 ```
 
 `.rb` 파일 내용은 그대로 편집합니다. 스크립트 추가·삭제·순서 변경·이름 변경은 `_scripts.json`의 `scripts` 목록에서 합니다. 새 항목에는 `name`과 `file`만 적으면 ID가 생성됩니다. 내용이 바뀌지 않은 스크립트는 원래 압축 바이트를 유지하므로, 아무것도 고치지 않고 가져오면 파일이 바이트 단위로 동일하게 남습니다. 가져오기 전 파일은 `Scripts.rxdata.bak`으로 보관합니다(`--no-backup`으로 생략).
@@ -218,10 +250,10 @@ RPG Maker XP는 열려 있는 동안 메모리의 스크립트로 `Scripts.rxdat
 
 ### 4. 플레이어용 ZIP 만들기
 
-변환한 XP 프로젝트는 `package_game.py`로 배포 ZIP을 만들 수 있습니다. 프로젝트는 바꾸지 않습니다.
+변환한 XP 프로젝트는 `lunetile package`로 배포 ZIP을 만들 수 있습니다. 프로젝트는 바꾸지 않습니다.
 
 ```powershell
-python -B scripts/package_game.py "NEW_PROJECT" "MyGame-1.0.zip"
+lunetile package "NEW_PROJECT" "MyGame-1.0.zip"
 ```
 
 ZIP에는 `Game.exe`, `Game.ini`, `Lunetile.dll`, `Game.rgssad`(있으면), `Data/*.rxdata`, `Graphics`·`Audio`의 그래픽·음악 파일, `Fonts`의 글꼴, `LICENSE`와 `licenses/` 고지, 생성한 `README.txt`가 들어갑니다. `Saves/`, `rgssxp.log`, `migration/`, `.bak` 백업, 저장 중 임시 파일, `Game.rxproj`, 그 밖의 파일은 넣지 않고 이유를 보고합니다. 더 넣을 파일이나 폴더는 `--include PATH`로 지정합니다. ZIP 안의 최상위 폴더 이름은 ZIP 이름을 따르며 `--name`으로 바꿀 수 있습니다. 같은 입력과 이름이면 같은 바이트의 ZIP이 만들어집니다(`SOURCE_DATE_EPOCH`로 파일 시각 지정 가능).
@@ -327,6 +359,7 @@ src/template_scripts/  배포 템플릿용 기본 스크립트 최적화
 scripts/       빌드·변환·검사·성능 측정 도구
 tests/         Python 테스트, Ruby 검증 시나리오, 네이티브 측정 도구
 example/       온라인 XP 클라이언트·Windows Rust 서버 예제
+tools/studio/  Lunetile 도구(그림 화면·명령줄, Rust)
 tools/etw/     ETW 추출기
 docs/          현재 검증 결과와 외부 라이브러리 안내
 docs/history/  분리 전 구현·인수·항목별 검증 기록

@@ -1,15 +1,20 @@
-import hashlib,json,shutil,subprocess,sys,tempfile,unittest,zlib
+"""`lunetile check`: script problems before migration."""
+import hashlib,json,shutil,sys,tempfile,unittest,zlib
 from pathlib import Path
-ROOT=Path(__file__).resolve().parents[1]
+from lunetile_cli import AVAILABLE,ROOT,SKIP_REASON,run
 sys.path.insert(0,str(ROOT/'scripts'))
-from rxdata import read
-from sync_scripts import build,file_name
-from check_scripts import check
-from migrate_project import RUNTIME_BIN
+from rxdata import build,read
 
-RUBY=RUNTIME_BIN/'rgssxp-ruby.exe'
 STOCK=read((ROOT/'template-xp/Data/Scripts.rxdata').read_bytes())
 
+def file_name(position,name):return f'{position:03d}_{name}.rb'
+
+def check(project,ruby=True):
+ result=run('check',project,'--json',*([] if ruby else ['--no-ruby']))
+ if result.returncode not in (0,1):raise AssertionError(result.stderr)
+ return json.loads(result.stdout)
+
+@unittest.skipUnless(AVAILABLE,SKIP_REASON)
 class CheckScriptsBase(unittest.TestCase):
  def setUp(self):
   self.dir=Path(tempfile.mkdtemp());self.addCleanup(shutil.rmtree,self.dir)
@@ -30,7 +35,7 @@ class ClassificationTests(CheckScriptsBase):
   report=check(self.project(),ruby=False)
   self.assertEqual(report['counts'],{'stock':90,'custom':0,'edited-stock':0,'editor-fix':0})
   self.assertEqual(report['findings'],[])
-  self.assertEqual(report['migration'],'accepted by migrate_project.py as is')
+  self.assertEqual(report['migration'],'accepted by lunetile migrate as is')
  def test_custom_scripts_need_the_custom_option(self):
   report=check(self.project([('My Menu',b'class Foo; end\n')]),ruby=False)
   self.assertEqual(report['counts']['custom'],1)
@@ -60,10 +65,9 @@ class ClassificationTests(CheckScriptsBase):
   self.assertEqual((project/'Data/Scripts.rxdata').read_bytes(),before)
   self.assertEqual(sorted(path.name for path in project.rglob('*')),['Data','Scripts.rxdata'])
 
-@unittest.skipUnless(RUBY.is_file(),'runtime Ruby helper not built')
 class RubyAnalysisTests(CheckScriptsBase):
  def analyze(self,source,name='Mine'):
-  report=check(self.project([(name,source)]),ruby=RUBY)
+  report=check(self.project([(name,source)]),ruby=True)
   return self.codes(report,len(STOCK)-1),report
  def test_ruby_18_constructs(self):
   codes,_=self.analyze(b'x = Fixnum\n$KCODE = "u"\na = ?a\nb = s[0].chr\nc = obj.type\nrequire "jcode"\nrequire "zlib"\n')
@@ -84,19 +88,19 @@ class RubyAnalysisTests(CheckScriptsBase):
   self.assertIn('[120Hz]',report['findings'][1]['message'])
  def test_edited_stock_skips_override_and_frame_checks(self):
   source=STOCK[29].source()+b'\nx = Graphics.frame_count\nclass Window_Help\n  def initialize; end\nend\ny = Fixnum\n'
-  report=check(self.project(edits={29:source}),ruby=RUBY)
+  report=check(self.project(edits={29:source}),ruby=True)
   self.assertEqual([code for _,_,code in self.codes(report,29)],['edited-stock','removed-constant'])
  def test_non_utf8_script(self):
   codes,_=self.analyze('p 1\n# 한글\n'.encode('cp949'))
   self.assertEqual(codes,[(2,'error','encoding')])
  def test_cli_exit_codes_and_json(self):
   project=self.project([('Mine',b'x = Fixnum\n')])
-  result=subprocess.run([sys.executable,'-B',str(ROOT/'scripts/check_scripts.py'),str(project),'--json'],capture_output=True,text=True,encoding='utf-8')
+  result=run('check',project,'--json')
   self.assertEqual(result.returncode,1,result.stderr)
   report=json.loads(result.stdout)
   self.assertEqual(report['totals'],{'error':1,'warning':0,'info':0})
   self.assertEqual(report['findings'][0]['file'],file_name(len(STOCK)-1,'Mine'))
-  clean=subprocess.run([sys.executable,'-B',str(ROOT/'scripts/check_scripts.py'),str(ROOT/'template-xp')],capture_output=True,text=True,encoding='utf-8')
+  clean=run('check',ROOT/'template-xp')
   self.assertEqual(clean.returncode,0,clean.stderr);self.assertIn('0 errors, 0 warnings, 0 notes',clean.stdout)
 
 if __name__=='__main__':unittest.main()

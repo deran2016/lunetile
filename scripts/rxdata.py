@@ -105,3 +105,9 @@ def write(entries,replacements):
    raise ValueError('Script replacement changes a shared Marshal reference')
   if index not in replacements and before.raw!=after.raw:raise ValueError('Untouched script bytes changed')
  return result
+
+def build(entries):
+ """Fresh Marshal 4.8 Array of [Integer, String, String] with no shared references."""
+ parts=[b'\x04\x08[',integer(len(entries))]
+ for ident,name,compressed in entries:parts.append(b'['+integer(3)+b'i'+integer(ident)+string(name)+string(compressed))
+ return b''.join(parts)

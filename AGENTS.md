@@ -22,9 +22,11 @@ python -m pip install -r requirements-dev.txt
 powershell -NoProfile -File scripts/build_runtime.ps1 -BaseRuby "BOOTSTRAP_RUBY_EXE"
 python -X utf8 -B -m unittest discover -s tests -v
 python -B scripts/inspect_runtime.py build/runtime-native/bin/Release/Lunetile.dll
+cargo test --locked --manifest-path tools/studio/Cargo.toml
+cargo build --locked --release --manifest-path tools/studio/Cargo.toml -p lunetile -p lunetile-studio
 ```
 
-These install development dependencies, build the runtime, run unit tests, and inspect DLL architecture/exports.
+These install development dependencies, build the runtime, run unit tests, inspect DLL architecture/exports, and build the Rust Lunetile tools (`tools/studio/`), which embed the runtime binaries, so rebuild them after the runtime. The CLI-based tests skip when `lunetile.exe` is not built.
 
 ```powershell
 python -B scripts/migrate_project.py "ORIGINAL_PROJECT" "NEW_PROJECT"

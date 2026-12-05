@@ -1,4 +1,4 @@
-# Lists graphics and audio files an XP project's data refers to; run by scripts/package_game.py.
+# Lists graphics and audio files an XP project's data refers to; run by lunetile package (tools/studio).
 # The packager prepends the RPG class declarations, RGSSXP::DATA_ENCODING and src/runtime/text.rb.
 # Usage: rgssxp-ruby.exe --disable-gems <combined script> DATA_DIR
 # Output lines: folder<TAB>name<TAB>where, e.g. "Graphics/Pictures\tsign\tMap003.rxdata event 4 page 1 command 7".
