@@ -1,8 +1,8 @@
 """Package a verified development DLL, its source locks and third-party notices."""
 import argparse,difflib,hashlib,json,shutil,subprocess
 from pathlib import Path
-from inspect_runtime import inspect
-from patch_runtime_ruby import BEFORE,AFTER,ORIGINAL
+from inspect_runtime import inspect,inspect_helper
+from patch_runtime_ruby import PATCHES,revert
 
 ROOT=Path(__file__).resolve().parents[1]
 
@@ -18,7 +18,7 @@ def main():
  a=ap.parse_args();artifact=inspect(a.dll)
  report=json.loads((a.verification/'summary.json').read_text(encoding='utf-8'))
  if not report['passed'] or report['runtime_sha256']!=artifact['sha256']:raise ValueError('DLL does not match a passed verification report')
- helper=ROOT/'build/runtime-native/bin/Release/rgssxp-ruby.exe'
+ helper=ROOT/'build/runtime-native/bin/Release/rgssxp-ruby.exe';inspect_helper(helper)
  probe=subprocess.run([str(helper),'--disable-gems','-e','puts [RUBY_VERSION,[0].pack("J").bytesize,Encoding.find("CP949").name,Encoding.find("CP932").name].join("|")'],capture_output=True,text=True,timeout=15)
  if probe.returncode or probe.stdout.strip()!='4.0.7|4|CP949|Windows-31J':raise ValueError('Ruby migration helper version/architecture/encodings did not pass')
  helper_info={'file':helper.name,'sha256':hashlib.sha256(helper.read_bytes()).hexdigest(),'ruby':'4.0.7','architecture':'x86','tested_encodings':['CP949','CP932'],'scope':'Migration/syntax/encoding tool only; not required while playing'}
@@ -58,7 +58,7 @@ def main():
  scripts=out/'scripts';scripts.mkdir()
  for name in ('migrate_project.py','rxdata.py','inspect_runtime.py','rgssad.py','check_project_data.rb','widescreen.py','high_refresh.py','sync_scripts.py','check_scripts.py','check_scripts.rb','package_game.py','list_game_assets.rb'):shutil.copy2(ROOT/'scripts'/name,scripts/name)
  resources=out/'src/runtime';resources.mkdir(parents=True)
- for name in ('stock_scripts.json','rpg_schema.json','text.rb','abi.json','legacy_pacing.json','widescreen.rb','stock_timing.rb','script_compat.rb'):shutil.copy2(ROOT/'src/runtime'/name,resources/name)
+ for name in ('stock_scripts.json','rpg_schema.json','text.rb','abi.json','legacy_pacing.json','widescreen.rb','stock_timing.rb','script_compat.rb','xp_entry.rb'):shutil.copy2(ROOT/'src/runtime'/name,resources/name)
  shutil.copytree(ROOT/'docs',out/'docs')
  for name in ('ruby.lock.json','dependencies.lock.json','abi.json','exports.json'):shutil.copy2(ROOT/'src/runtime'/name,out/name)
  gate=json.loads((ROOT/'build/runtime-ruby-x86/patched-4.0.7/gate.json').read_text(encoding='utf-8-sig'))
@@ -68,11 +68,11 @@ def main():
  shutil.copy2(zlib/'LICENSE',notices/'zlib-LICENSE')
  for name,folder in [('ogg','libogg-1.3.6'),('vorbis','libvorbis-1.3.7')]:
   shutil.copy2(ROOT/'build/runtime-deps'/folder/'COPYING',notices/(name+'-COPYING'))
- patched=(ruby/'include/ruby/atomic.h').read_bytes()
- pristine=patched.replace(AFTER,BEFORE)
- if hashlib.sha256(pristine).hexdigest()!=ORIGINAL:raise ValueError('Ruby port patch does not match verified source')
- patch=''.join(difflib.unified_diff(pristine.decode().splitlines(True),patched.decode().splitlines(True),fromfile='a/include/ruby/atomic.h',tofile='b/include/ruby/atomic.h'))
- (out/'ruby-msvc32-size-fetch-add.patch').write_text(patch,encoding='utf-8')
+ for name,(path,original,replacements) in PATCHES.items():
+  patched=(ruby/path).read_bytes();pristine=revert(patched,replacements)
+  if hashlib.sha256(pristine).hexdigest()!=original:raise ValueError('Ruby port patch does not match verified source: '+path)
+  patch=''.join(difflib.unified_diff(pristine.decode().splitlines(True),patched.decode().splitlines(True),fromfile='a/'+path,tofile='b/'+path))
+  (out/('ruby-'+name+'.patch')).write_text(patch,encoding='utf-8')
  (out/'artifact.json').write_text(json.dumps(artifact,indent=2)+'\n')
  # Do not bundle raw oracle graphs, proprietary scripts, assets or imported saves.
  (out/'verification.json').write_text(json.dumps(report,indent=2)+'\n')
@@ -81,7 +81,7 @@ def main():
  if audio:(out/'audio-validation.json').write_text(json.dumps(audio,indent=2)+'\n')
  if compressed:(out/'compressed-audio-validation.json').write_text(json.dumps(compressed,indent=2)+'\n')
  if wma:(out/'wma-audio-validation.json').write_text(json.dumps(wma,indent=2)+'\n')
- (out/'README.txt').write_text('Lunetile development build: Ruby 4.0.7 x86\n\nNOT A CERTIFIED GAME ENGINE RELEASE.\nImplemented for reviewed stock XP projects; validation scope is defined by the included reports. This is not universal game compatibility certification.\nUse Lunetile.dll in a converted project copy; Game.ini must select Library=Lunetile.dll.\nNo original RGSS DLL or frame-pacing helper is required by this DLL.\nRequires Windows 11 x64 and the Microsoft Visual C++ x86 runtime.\nRead verification.json for the actual checks for this binary; docs/history/ contains historical evidence, not acceptance of this build.\n\nMigration (Python 3.12+; output must not exist):\n  python scripts/migrate_project.py ORIGINAL_PROJECT NEW_PROJECT\nFor non-ASCII data/INI, specify the actual --data-encoding and --ini-encoding; see docs/history/RUNTIME_TEXT.md.\nrgssxp-ruby.exe is the syntax/encoding helper; it is not required while playing.\n\nRuby, zlib, libogg and libvorbis sources/hashes and the Ruby porting patch are documented in the lock files.\nOwn code is MIT; library notices are in licenses/.\n',encoding='utf-8')
+ (out/'README.txt').write_text('Lunetile development build: Ruby 4.0.7 x86\n\nNOT A CERTIFIED GAME ENGINE RELEASE.\nImplemented for reviewed stock XP projects; validation scope is defined by the included reports. This is not universal game compatibility certification.\nUse Lunetile.dll in a converted project copy; Game.ini must select Library=Lunetile.dll.\nNo original RGSS DLL or frame-pacing helper is required by this DLL.\nRequires Windows 11 x64. The C/C++ runtime is linked statically; no Visual C++ redistributable is needed.\nRead verification.json for the actual checks for this binary; docs/history/ contains historical evidence, not acceptance of this build.\n\nMigration (Python 3.12+; output must not exist):\n  python scripts/migrate_project.py ORIGINAL_PROJECT NEW_PROJECT\nFor non-ASCII data/INI, specify the actual --data-encoding and --ini-encoding; see docs/history/RUNTIME_TEXT.md.\nrgssxp-ruby.exe is the syntax/encoding helper; it is not required while playing.\n\nRuby, zlib, libogg and libvorbis sources/hashes and the Ruby porting patches are documented in the lock files.\nOwn code is MIT; library notices are in licenses/.\n',encoding='utf-8')
  files={path.relative_to(out).as_posix():hashlib.sha256(path.read_bytes()).hexdigest() for path in sorted(out.rglob('*')) if path.is_file()}
  (out/'SHA256SUMS.json').write_text(json.dumps(files,indent=2)+'\n')
  print('Development package: '+str(out))

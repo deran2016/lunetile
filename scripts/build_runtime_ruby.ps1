@@ -12,9 +12,16 @@ $deps = Join-Path $repo 'build/runtime-deps'
 $archive = Join-Path $deps "ruby-$($lock.version).tar.gz"
 $source = Join-Path $deps "ruby-$($lock.version)-rgssxp-msvc32"
 $out = Join-Path $repo "build/runtime-ruby-x86/patched-$($lock.version)"
+# Static CRT (/MT): players and tools need no Visual C++ runtime installation.
+$runtimeFlag = '-MT'
+$runtimeStamp = Join-Path $out 'runtime-crt.txt'
 New-Item -ItemType Directory -Force $deps | Out-Null
+if ((Test-Path -LiteralPath (Join-Path $out 'Makefile')) -and !((Test-Path -LiteralPath $runtimeStamp) -and (Get-Content -LiteralPath $runtimeStamp -Raw).Trim() -eq $runtimeFlag)) {
+    # nmake does not track flag changes; objects built for another CRT cannot be reused.
+    Remove-Item -LiteralPath $out -Recurse -Force
+}
 New-Item -ItemType Directory -Force -Path $out | Out-Null
-$report = [ordered]@{version=$lock.version; target=$lock.target; source_sha256=$null; stage='prerequisites'; passed=$false}
+$report = [ordered]@{version=$lock.version; target=$lock.target; runtime_flag=$runtimeFlag; source_sha256=$null; stage='prerequisites'; passed=$false}
 try {
     if (!(Test-Path -LiteralPath $BaseRuby -PathType Leaf)) { throw 'BaseRuby must identify an existing Ruby 3.1+ executable used only as a build tool.' }
     $baseVersion = & $BaseRuby --version
@@ -55,10 +62,10 @@ try {
         $priorComspec = $env:COMSPEC
         $env:COMSPEC = Join-Path $out 'build-shell.exe'
         $report.stage = 'generate-config'
-        Invoke-Logged 'nmake.exe' @('/nologo','.config.h.time','YJIT_SUPPORT=no','ZJIT_SUPPORT=no','DEBUGFLAGS=-Z7') 'config-header.log'
+        Invoke-Logged 'nmake.exe' @('/nologo','.config.h.time','YJIT_SUPPORT=no','ZJIT_SUPPORT=no','DEBUGFLAGS=-Z7',"RUNTIMEFLAG=$runtimeFlag") 'config-header.log'
         $report.stage = 'verify-x86-atomics'
         $configInclude = Join-Path $out '.ext/include/i386-mswin32_140'
-        Invoke-Logged 'cl.exe' @('/nologo','/O2','/W3',"/I$configInclude","/I$source/include","$repo/tests/runtime_atomic_probe.c",'/Fe:atomic_probe.exe','/link','/MACHINE:X86') 'atomic-build.log'
+        Invoke-Logged 'cl.exe' @('/nologo','/O2','/W3','/MT',"/I$configInclude","/I$source/include","$repo/tests/runtime_atomic_probe.c",'/Fe:atomic_probe.exe','/link','/MACHINE:X86') 'atomic-build.log'
         Invoke-Logged './atomic_probe.exe' @() 'atomic-smoke.log'
         $report.atomic_exit_code = 0
         $report.atomic_output = (Get-Content atomic-smoke.log -Raw).Trim()
@@ -75,7 +82,7 @@ try {
         $resourceWrapper = (Join-Path $out 'resource.cmd').Replace('/','\')
         $resourceCompiler = (Get-Command rc.exe).Source
         @('@echo off', 'cd /d "%~dp0"', ('"' + $resourceCompiler + '" %*'), 'exit /b %ERRORLEVEL%') | Set-Content $resourceWrapper -Encoding ascii
-        $makeOptions = @('YJIT_SUPPORT=no','ZJIT_SUPPORT=no','DEBUGFLAGS=-Z7','ASFLAGS=-safeseh',"CC=$compilerWrapper","RC=$resourceWrapper","INCFLAGS=$includes","COUTFLAG=-Fo$out/","EXTOUT=$out/.ext","VPATH=$vpath")
+        $makeOptions = @('YJIT_SUPPORT=no','ZJIT_SUPPORT=no','DEBUGFLAGS=-Z7',"RUNTIMEFLAG=$runtimeFlag",'ASFLAGS=-safeseh',"CC=$compilerWrapper","RC=$resourceWrapper","INCFLAGS=$includes","COUTFLAG=-Fo$out/","EXTOUT=$out/.ext","VPATH=$vpath")
         Invoke-Logged 'nmake.exe' (@('/nologo','miniruby.exe') + $makeOptions) 'build.log'
         $report.stage = 'verify-miniruby'
         Invoke-Logged './miniruby.exe' @("$repo/tests/runtime_ruby.rb") 'smoke.log'
@@ -92,6 +99,7 @@ try {
         $report.static_library = Join-Path $out 'vcruntime140-ruby400-static.lib'
         $report.stage = 'x86-interpreter-and-library-passed'
         $report.passed = $true
+        Set-Content -LiteralPath $runtimeStamp -Value $runtimeFlag -Encoding ascii
         Write-Output "x86 interpreter verified: $out (DLL embedding remains a separate gate)"
     } finally {
         if ($priorComspec) { $env:COMSPEC = $priorComspec }

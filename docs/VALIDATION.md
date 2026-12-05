@@ -1,5 +1,32 @@
 # 독립 저장소 분리 검증
 
+## 2026-12-05 정적 CRT: Visual C++ x86 런타임 설치 불필요
+
+`Lunetile.dll`·`LunetileVXA.dll`·`rgssxp-ruby.exe`를 정적 MSVC CRT(`/MT`)로 빌드합니다. 변환한 게임을 하는 사람과 앞으로 나올 GUI 도구 모두 Microsoft Visual C++ x86 재배포 패키지를 설치할 필요가 없습니다.
+
+- CMake: `CMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded`(하위 프로젝트도 `CMP0091` NEW)와 런타임·zlib·libogg·libvorbis·theora 대상별 `MSVC_RUNTIME_LIBRARY`. 생성된 vcxproj 96개 항목이 모두 `MultiThreaded`입니다. 세 출력물은 `msvcrt.lib`·`msvcprt.lib`·`vcruntime.lib`·`ucrt.lib`를 제외하고 `/WX:4098,4217,4286`로 링크합니다. DLL CRT로 빌드된 객체가 섞이면 링크가 실패합니다. 별도 `/MD` 객체로 확인한 결과 `LNK4217` 다음 `LNK1218`로 실패했습니다(옵션이 없으면 경고만 내고 성공).
+- Ruby: `scripts/build_runtime_ruby.ps1`이 `RUNTIMEFLAG=-MT`로 빌드하고 `runtime-crt.txt`를 기록합니다. CRT 표시가 다르면 이전 빌드 폴더를 지우고 다시 빌드합니다. 정적 라이브러리 지시문은 `/DEFAULTLIB:LIBCMT`만 사용합니다.
+- Ruby 패치 `msvc32-static-crt-pioinfo`(`win32/win32.c`, `ruby.lock.json`에 원본·수정 해시 기록): Ruby는 `ucrtbase.dll`의 `_isatty`를 분석해 `__pioinfo`를 찾습니다. 정적 CRT에서는 이 표가 모듈 자신의 파일 표와 달라 파일 기술자가 어긋납니다. `_DLL`이 없을 때는 링커 별칭으로 정적 UCRT의 `___pioinfo`를 직접 사용합니다. `package_runtime.py`는 각 패치를 `ruby-<id>.patch`로 내보냅니다.
+- `scripts/inspect_runtime.py`: `VCRUNTIME140*`·`MSVCP140*`·`api-ms-win-crt-*` import가 있으면 실패합니다. `--engine helper`로 `rgssxp-ruby.exe`도 검사합니다. `package_runtime.py`는 helper를 검사하고, `xp_entry.rb`를 포함하며, README에서 Visual C++ 런타임 요구 사항을 뺐습니다.
+
+자동 검사:
+
+```powershell
+powershell -NoProfile -File scripts/build_runtime.ps1 -BaseRuby "C:\msys64\usr\bin\ruby.exe"   # Ruby 3.4.10 x86_64-cygwin bootstrap
+python -B scripts/inspect_runtime.py build/runtime-native/bin/Release/Lunetile.dll
+python -B scripts/inspect_runtime.py build/runtime-native/bin/Release/LunetileVXA.dll --engine vxa
+python -B scripts/inspect_runtime.py build/runtime-native/bin/Release/rgssxp-ruby.exe --engine helper
+py -3.13 -X utf8 -B -m unittest discover -s tests -v
+py -3.13 -X utf8 -B scripts/verify_ci.py build/ci-static-crt-20261205
+```
+
+- 세 바이너리 모두 검사 통과. DLL import는 시스템 DLL(`KERNEL32`·`USER32`·`d3d11`·`XAudio2_9`·`MFPlat` 등)만 있고 helper는 `USER32`·`ADVAPI32`·`SHELL32`·`WS2_32`·`imagehlp`·`bcrypt`·`KERNEL32`만 있습니다. 이전 `/MD` DLL `6014a986…`은 새 검사에서 `MSVCP140.dll`·`VCRUNTIME140.dll`·`api-ms-win-crt-*`로 거부됩니다.
+- Python 3.13 단위 검사 263개 통과(새 `tests/test_static_crt.py` 8개: 이름 판정, 합성 PE32 import 표, x86 확인, 패치 잠금·왕복·모호 문맥, 실제 빌드 import). `verify_ci.py` 통과: unit·interpreter·display-geometry·launcher·network.
+- helper에서 `IO.pipe`, 파일 쓰기·크기, `NUL` 열기·`tty?`, `IO.popen`, `4.0.7|4|CP949|Windows-31J` 확인.
+- XP DLL `ea2d6b78ef0b…` (SHA-256 `EA2D6B78EF0BA8FD98A40D65E3A2319614AA2565B89D2F6A93148549B3847373`), VXA DLL `B219921819A7323AE841663ECA9CE4352AA005C9718E926E01FB7E441B1EE52A`, `rgssxp-ruby.exe` `59A04D7EB75A5EE77DB88572254F5AD2166FB516F5739E258D9A2BC6A22E38A5`.
+
+실제 실행: `migrate_project.py template-xp build/static-crt-template-20261205`(90개 스크립트 검증) 후 변환본 `Game.exe`를 시작했습니다. 타이틀 화면이 그려졌고 10초 넘게 실행되었습니다. 프로세스에는 `Lunetile.dll`이 로드되었고 `vcruntime140*`·`msvcp140*`는 없었습니다(`ucrtbase.dll`은 Windows 구성 요소로 로드됨). `rgssxp.log`는 Ruby 초기화만 기록했습니다. Visual C++ 재배포 패키지를 제거한 PC, VX Ace 변환본, 키 입력 플레이, 저장·불러오기는 확인하지 않았습니다. 이 PC에는 재배포 패키지가 설치되어 있어 실행 성공만으로 설치 불필요가 증명되지는 않습니다. 근거는 import 검사와 로드된 모듈 목록입니다.
+
 ## 2026-11-18 XP 편집기 저장 후 Library 자동 복원
 
 RPG Maker XP 편집기는 저장할 때 `Game.ini`를 `Library=RGSS104E.dll`로 바꾸고 원본 DLL을 복사합니다. VX Ace의 `vxa_entry.rb`와 같은 방식으로 XP 진입 코드 `src/runtime/xp_entry.rb`를 추가했습니다.

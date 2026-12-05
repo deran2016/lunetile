@@ -60,6 +60,12 @@
       "path": "include/ruby/atomic.h",
       "original_sha256": "8d107d5c73034f22b8f231582b281ecef887793d720a5ca98689fce93230d861",
       "patched_sha256": "c197043b93f84838cdb14683628c8acbb9d308c89f973afaa7ad755f3fba644c"
+    },
+    {
+      "id": "msvc32-static-crt-pioinfo",
+      "path": "win32/win32.c",
+      "original_sha256": "60bf7021ebd422042775dded6ac0ae12226d3d194b4023fbb2b9287f0a8af7ba",
+      "patched_sha256": "b3f59ca244362971349710b874e66ce6dfa654cfb8e43a975b5be4121573410e"
     }
   ]
 }

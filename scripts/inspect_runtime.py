@@ -52,6 +52,11 @@ class PE:
    result.append(self.text(descriptor[3]))
   raise ValueError('Unterminated import table')
 
+# Shipped binaries link the CRT statically, so players need no Visual C++ runtime install.
+def check_static_crt(imports):
+ shared=[name for name in imports if name.lower().startswith(('vcruntime140','msvcp140','api-ms-win-crt-'))]
+ if shared:raise ValueError('Shared Visual C++ runtime dependency: '+', '.join(shared))
+
 def inspect(path,engine='xp'):
  root=Path(__file__).resolve().parents[1]
  if engine not in ('xp','vxa'):raise ValueError('Unknown runtime engine')
@@ -63,12 +68,19 @@ def inspect(path,engine='xp'):
  if not expected.issubset({(item['name'],item['ordinal']) for item in exports}):raise ValueError('Missing launcher export or incorrect ordinal')
  if any(item['forwarded'] for item in exports):raise ValueError('Runtime cannot forward exports')
  if any('rgss' in item.lower() or 'ruby' in item.lower() or 'mkxp' in item.lower() for item in imports):raise ValueError('Unexpected engine/Ruby DLL dependency')
+ check_static_crt(imports)
  return {'format':'PE32','machine':'x86','sha256':hashlib.sha256(pe.data).hexdigest(),'exports':exports,'upstream_private_exports':[item['name'] for item in exports if item['name'] not in {name for name,ordinal in expected}],'imports':imports}
+
+def inspect_helper(path):
+ pe=PE(path)
+ if pe.machine!=0x14c:raise ValueError('Ruby helper must be x86')
+ imports=pe.imports();check_static_crt(imports)
+ return {'format':'PE32','machine':'x86','sha256':hashlib.sha256(pe.data).hexdigest(),'imports':imports}
 
 def main():
  ap=argparse.ArgumentParser();ap.add_argument('dll',type=Path);ap.add_argument('--output',type=Path)
- ap.add_argument('--engine',choices=('xp','vxa'),default='xp')
- a=ap.parse_args();text=json.dumps(inspect(a.dll,a.engine),indent=2)+'\n'
+ ap.add_argument('--engine',choices=('xp','vxa','helper'),default='xp')
+ a=ap.parse_args();text=json.dumps(inspect_helper(a.dll) if a.engine=='helper' else inspect(a.dll,a.engine),indent=2)+'\n'
  if a.output:a.output.write_text(text)
  print(text)
 
