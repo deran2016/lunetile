@@ -12,26 +12,7 @@ ORIGINAL_DLL='7b6acb5e2c245b8cfda77fced2cc0e94108384cd1b9ffc8510e7304fcb9feb6c'
 def sha(data):return hashlib.sha256(data).hexdigest()
 
 # Exact replacements are restricted to the pinned stock source hashes below.
-RULES={
- 'Game_Battler 1':[('@states_turn = {}','@states_turn = RGSSXP::IntegerMap.new')],
- 'Game_Actor':[('@states_turn = {}','@states_turn = RGSSXP::IntegerMap.new')],
- 'Game_Map':[
-  ('@events = {}','@events = RGSSXP::IntegerMap.new'),
-  ('for i in @map.events.keys','for i in RGSSXP.original_integer_keys(@map.events)'),
-  ('@common_events = {}','@common_events = RGSSXP::IntegerMap.new')],
- 'Window_SaveFile':[
-  ('@filename = "Save#{@file_index + 1}.rxdata"','@filename = RGSSXP::Saves.filename(@file_index)'),
-  ('file = File.open(@filename, "r")','file = RGSSXP::Saves.open_read(@filename)')],
- 'Scene_Title':[
-  ('FileTest.exist?("Save#{i+1}.rxdata")','RGSSXP::Saves.exist?(i)')],
- 'Scene_File':[
-  ('return "Save#{file_index + 1}.rxdata"','return RGSSXP::Saves.filename(file_index, self.is_a?(Scene_Save) ? :write : :read)')],
- 'Scene_Save':[
-  ('file = File.open(filename, "wb")\n    write_save_data(file)\n    file.close','RGSSXP::Saves.write(filename) do |file|\n      write_save_data(file)\n    end')],
- 'Scene_Load':[
-  ('file = File.open(filename, "rb")','file = RGSSXP::Saves.open_read(filename)'),
-  ('read_save_data(file)\n    file.close','read_save_data(file)\n    RGSSXP.restore_game_compatibility\n    file.close')],
-}
+RULES={name:[tuple(rule) for rule in rules] for name,rules in json.loads((ROOT/'src/runtime/migration_rules.json').read_text(encoding='utf-8'))['base'].items()}
 
 class MigrationError(ValueError):pass
 
