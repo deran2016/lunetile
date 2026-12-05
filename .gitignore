@@ -69,3 +69,4 @@ Saves/
 !template-vxa/Audio/**/*.mid
 template-vxa/System/
 template-vxa/Saves/
+/tools/studio/target/

@@ -1,0 +1,18 @@
+[package]
+name = "lunetile-core"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+encoding_rs = "=0.8.44"
+# C zlib: compressed bytes must match the Python tools' zlib.compress output.
+flate2 = { version = "=1.1.11", default-features = false, features = ["zlib"] }
+regex = "=1.13.2"
+serde = { version = "=1.0.229", features = ["derive"] }
+serde_json = { version = "=1.0.154", features = ["preserve_order"] }
+sha2 = "=0.11.3"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_System_Registry"] }

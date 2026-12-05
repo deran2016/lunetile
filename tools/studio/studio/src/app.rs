@@ -1,0 +1,492 @@
+//! The wizard: drop a game folder, check it, convert it, play it, share it.
+use crate::messages::{friendly, Lang};
+use crate::shell;
+use crate::work::{self, Checked, Convert, Done, Inspection, Verdict};
+use eframe::egui::{self, Color32, RichText};
+use lunetile_core::error::Error;
+use lunetile_core::ini::TextEncoding;
+use serde_json::Value;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::Receiver;
+
+const GREEN: Color32 = Color32::from_rgb(46, 160, 67);
+const YELLOW: Color32 = Color32::from_rgb(210, 153, 34);
+const RED: Color32 = Color32::from_rgb(207, 34, 46);
+
+enum Screen {
+    Start,
+    Busy(&'static str, &'static str),
+    NeedIni(PathBuf, Vec<(TextEncoding, String)>),
+    NotXp,
+    Checked(PathBuf, Box<Checked>),
+    Done { project: PathBuf, ini: Option<TextEncoding>, fresh: bool },
+    Failed(Error),
+}
+
+pub struct App {
+    lang: Lang,
+    screen: Screen,
+    pending: Option<Receiver<Done>>,
+    /// Advanced options and their notes.
+    advanced: bool,
+    widescreen: bool,
+    high_refresh: bool,
+    data_choice: Option<TextEncoding>,
+    /// Result line under the buttons on the finished screen.
+    note: Option<(Color32, String)>,
+    package: Option<(PathBuf, Value)>,
+    details_open: bool,
+}
+
+impl App {
+    /// `initial`: a folder dropped on the exe icon starts checking right away.
+    pub fn new(context: &egui::Context, initial: Option<PathBuf>) -> App {
+        setup_style(context);
+        let mut app = App { lang: Lang::Ko, screen: Screen::Start, pending: None, advanced: false, widescreen: false, high_refresh: false, data_choice: None, note: None, package: None, details_open: false };
+        if let Some(folder) = initial {
+            let folder = if folder.is_file() { folder.parent().map(Path::to_path_buf).unwrap_or(folder) } else { folder };
+            app.start_inspect(folder, None);
+        }
+        app
+    }
+
+    fn t(&self, ko: &'static str, en: &'static str) -> &'static str {
+        self.lang.pick(ko, en)
+    }
+
+    fn start_inspect(&mut self, source: PathBuf, ini: Option<TextEncoding>) {
+        self.reset_choices();
+        self.screen = Screen::Busy("게임을 살펴보는 중이에요…", "Looking at the game…");
+        self.pending = Some(work::spawn(move || Done::Inspected(work::inspect(&source, ini).map(|inspection| (source, inspection)))));
+    }
+
+    fn reset_choices(&mut self) {
+        self.widescreen = false;
+        self.high_refresh = false;
+        self.data_choice = None;
+        self.note = None;
+        self.package = None;
+        self.details_open = false;
+    }
+
+    fn poll(&mut self) {
+        let Some(receiver) = &self.pending else { return };
+        let Ok(done) = receiver.try_recv() else { return };
+        self.pending = None;
+        match done {
+            Done::Inspected(result) => match result {
+                Ok((_, Inspection::NotXp)) => self.screen = Screen::NotXp,
+                Ok((source, Inspection::NeedIni(choices))) => self.screen = Screen::NeedIni(source, choices),
+                Ok((source, Inspection::Converted { ini })) => self.screen = Screen::Done { project: source, ini, fresh: false },
+                Ok((source, Inspection::Checked(checked))) => {
+                    if checked.data.len() == 1 {
+                        self.data_choice = Some(checked.data[0].0);
+                    }
+                    self.screen = Screen::Checked(source, checked);
+                }
+                Err(error) => self.screen = Screen::Failed(error),
+            },
+            Done::Converted(result) => match result {
+                Ok((output, _)) => self.screen = Screen::Done { project: output, ini: None, fresh: true },
+                Err(error) => self.screen = Screen::Failed(error),
+            },
+            Done::Packaged(result) => {
+                let Screen::Done { .. } = self.screen else { return };
+                match result {
+                    Ok(package) => {
+                        self.note = None;
+                        self.package = Some(package);
+                    }
+                    Err(error) => self.note = Some((RED, format!("{}\n{}", friendly(&error, self.lang), error.message))),
+                }
+            }
+            Done::Synced(result) => match result {
+                Ok(text) => self.note = Some((GREEN, text)),
+                Err(error) => self.note = Some((RED, format!("{}\n{}", friendly(&error, self.lang), error.message))),
+            },
+        }
+    }
+
+    fn busy(&self) -> bool {
+        self.pending.is_some()
+    }
+}
+
+fn setup_style(context: &egui::Context) {
+    let mut fonts = egui::FontDefinitions::default();
+    // Malgun Gothic ships with every Korean-capable Windows; it is read, not redistributed.
+    if let Ok(data) = std::fs::read(r"C:\Windows\Fonts\malgun.ttf") {
+        fonts.font_data.insert("malgun".into(), std::sync::Arc::new(egui::FontData::from_owned(data)));
+        for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+            fonts.families.entry(family).or_default().insert(0, "malgun".into());
+        }
+    }
+    context.set_fonts(fonts);
+    context.global_style_mut(|style| {
+        use egui::{FontFamily, FontId, TextStyle};
+        style.text_styles = [
+            (TextStyle::Heading, FontId::new(30.0, FontFamily::Proportional)),
+            (TextStyle::Body, FontId::new(19.0, FontFamily::Proportional)),
+            (TextStyle::Button, FontId::new(20.0, FontFamily::Proportional)),
+            (TextStyle::Small, FontId::new(15.0, FontFamily::Proportional)),
+            (TextStyle::Monospace, FontId::new(15.0, FontFamily::Monospace)),
+        ]
+        .into();
+        style.spacing.item_spacing = egui::vec2(10.0, 12.0);
+        style.spacing.button_padding = egui::vec2(18.0, 10.0);
+    });
+}
+
+fn big_button(ui: &mut egui::Ui, text: &str, color: Color32) -> egui::Response {
+    ui.add_sized([360.0, 56.0], egui::Button::new(RichText::new(text).size(23.0).color(Color32::WHITE).strong()).fill(color))
+}
+
+fn light(ui: &mut egui::Ui, color: Color32, text: &str) {
+    ui.horizontal(|ui| {
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(34.0, 34.0), egui::Sense::hover());
+        ui.painter().circle_filled(rect.center(), 16.0, color);
+        ui.label(RichText::new(text).size(24.0).strong());
+    });
+}
+
+fn encoding_label(encoding: TextEncoding, lang: Lang) -> &'static str {
+    match encoding {
+        TextEncoding::Cp949 => lang.pick("한국어 (CP949)", "Korean (CP949)"),
+        TextEncoding::Cp932 => lang.pick("일본어 (CP932)", "Japanese (CP932)"),
+        TextEncoding::Utf8 => lang.pick("유니코드 (UTF-8)", "Unicode (UTF-8)"),
+    }
+}
+
+enum Action {
+    None,
+    Pick,
+    Inspect(PathBuf, Option<TextEncoding>),
+    Convert(Convert),
+    Home,
+    Package(PathBuf, Option<TextEncoding>),
+    Export(PathBuf, Option<TextEncoding>),
+    Import(PathBuf, Option<TextEncoding>),
+}
+
+impl eframe::App for App {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.poll();
+        let context = ui.ctx().clone();
+        if self.busy() {
+            context.request_repaint_after(std::time::Duration::from_millis(100));
+        }
+        let dropped: Vec<PathBuf> = context.input(|input| input.raw.dropped_files.iter().filter_map(|file| file.path.clone()).collect());
+        let hovering = context.input(|input| !input.raw.hovered_files.is_empty());
+        let mut action = Action::None;
+        if let Some(path) = dropped.into_iter().next() {
+            if !self.busy() {
+                // A dropped Game.exe or Game.ini means its folder.
+                let folder = if path.is_file() { path.parent().map(Path::to_path_buf).unwrap_or(path) } else { path };
+                action = Action::Inspect(folder, None);
+            }
+        }
+        egui::Panel::top("top").show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(self.t("Lunetile 도구", "Lunetile Tools")).size(22.0).strong());
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let other = if self.lang == Lang::Ko { "English" } else { "한국어" };
+                    if ui.button(other).clicked() {
+                        self.lang = if self.lang == Lang::Ko { Lang::En } else { Lang::Ko };
+                    }
+                    if !matches!(self.screen, Screen::Start) && !self.busy() && ui.button(self.t("처음으로", "Start over")).clicked() {
+                        action = Action::Home;
+                    }
+                });
+            });
+        });
+        egui::CentralPanel::default().show(ui, |ui| {
+            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                ui.add_space(12.0);
+                // The screen is moved out while drawing so its data can be read next to &mut self.
+                let screen = std::mem::replace(&mut self.screen, Screen::Start);
+                let screen_action = self.screen_ui(ui, &screen, hovering);
+                self.screen = screen;
+                if !matches!(screen_action, Action::None) {
+                    action = screen_action;
+                }
+            });
+        });
+        self.apply(action);
+    }
+}
+
+impl App {
+    fn apply(&mut self, action: Action) {
+        match action {
+            Action::None => {}
+            Action::Pick => {
+                if let Some(folder) = rfd::FileDialog::new().set_title(self.t("게임 폴더 고르기", "Choose the game folder")).pick_folder() {
+                    self.start_inspect(folder, None);
+                }
+            }
+            Action::Inspect(folder, ini) => self.start_inspect(folder, ini),
+            Action::Convert(job) => {
+                self.screen = Screen::Busy("게임을 바꾸는 중이에요… 원래 게임은 그대로 둬요.", "Converting… the original game stays untouched.");
+                self.pending = Some(work::spawn(move || Done::Converted(work::convert(job))));
+            }
+            Action::Home => {
+                self.reset_choices();
+                self.screen = Screen::Start;
+            }
+            Action::Package(project, ini) => {
+                self.note = Some((YELLOW, self.t("친구에게 보낼 파일을 만드는 중이에요…", "Making the file to share…").into()));
+                self.package = None;
+                let desktop = shell::desktop();
+                self.pending = Some(work::spawn(move || Done::Packaged(work::package_to(&project, &desktop, ini))));
+            }
+            Action::Export(project, ini) => {
+                let lang = self.lang;
+                self.pending = Some(work::spawn(move || {
+                    Done::Synced(work::export_scripts(&project, ini).map(|count| {
+                        shell::open_folder(&work::scripts_folder(&project));
+                        format!("{count}{}", lang.pick("개 스크립트를 Scripts 폴더에 꺼냈어요. 고친 뒤 [스크립트 넣기]를 누르세요.", " scripts exported to the Scripts folder. Edit them, then press [Import scripts]."))
+                    }))
+                }));
+            }
+            Action::Import(project, ini) => {
+                let lang = self.lang;
+                self.pending = Some(work::spawn(move || Done::Synced(work::import_scripts(&project, ini).map(|count| format!("{count}{}", lang.pick("개 스크립트를 게임에 넣었어요.", " scripts imported into the game."))))));
+            }
+        }
+    }
+
+    fn screen_ui(&mut self, ui: &mut egui::Ui, screen: &Screen, hovering: bool) -> Action {
+        let lang = self.lang;
+        match screen {
+            Screen::Start => {
+                ui.vertical_centered(|ui| {
+                    ui.add_space(30.0);
+                    let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width().min(620.0), 260.0), egui::Sense::click());
+                    let stroke = egui::Stroke::new(3.0, if hovering { GREEN } else { Color32::GRAY });
+                    ui.painter().rect(rect, 18.0, if hovering { Color32::from_rgba_unmultiplied(46, 160, 67, 30) } else { Color32::TRANSPARENT }, stroke, egui::StrokeKind::Inside);
+                    ui.painter().text(rect.center() - egui::vec2(0.0, 24.0), egui::Align2::CENTER_CENTER, "📂", egui::FontId::proportional(54.0), ui.visuals().text_color());
+                    ui.painter().text(rect.center() + egui::vec2(0.0, 50.0), egui::Align2::CENTER_CENTER, lang.pick("게임 폴더를 여기로 끌어다 놓으세요", "Drag the game folder here"), egui::FontId::proportional(26.0), ui.visuals().text_color());
+                    ui.add_space(20.0);
+                    if big_button(ui, lang.pick("폴더 고르기", "Choose folder"), GREEN).clicked() || response.clicked() {
+                        return Action::Pick;
+                    }
+                    ui.add_space(16.0);
+                    ui.label(RichText::new(lang.pick("RPG Maker XP 게임을 새 Lunetile 게임으로 바꿔요. 원래 게임은 절대 바꾸지 않아요.", "Turns an RPG Maker XP game into a new Lunetile game. The original game is never changed.")).weak());
+                    Action::None
+                })
+                .inner
+            }
+            Screen::Busy(ko, en) => {
+                ui.vertical_centered(|ui| {
+                    ui.add_space(80.0);
+                    ui.add(egui::Spinner::new().size(64.0));
+                    ui.add_space(20.0);
+                    ui.label(RichText::new(lang.pick(ko, en)).size(24.0));
+                });
+                Action::None
+            }
+            Screen::NotXp => {
+                light(ui, YELLOW, lang.pick("아직 RPG Maker XP 게임만 바꿀 수 있어요", "Only RPG Maker XP games can be converted for now"));
+                ui.label(lang.pick("이 폴더는 RPG Maker VX Ace 게임 같아요. VX Ace는 다음 버전에서 지원할 예정이에요.", "This folder looks like an RPG Maker VX Ace game. VX Ace support is planned."));
+                Action::None
+            }
+            Screen::NeedIni(source, choices) => {
+                ui.heading(lang.pick("게임 이름이 제대로 보이는 쪽을 눌러 주세요", "Press the one where the game name looks right"));
+                ui.add_space(10.0);
+                for (encoding, title) in choices {
+                    let text = format!("{}\n{}", encoding_label(*encoding, lang), if title.is_empty() { "—" } else { title });
+                    if ui.add_sized([520.0, 70.0], egui::Button::new(RichText::new(text).size(21.0))).clicked() {
+                        return Action::Inspect(source.clone(), Some(*encoding));
+                    }
+                }
+                Action::None
+            }
+            Screen::Checked(source, checked) => self.checked_ui(ui, source.clone(), checked),
+            Screen::Done { project, ini, fresh } => self.done_ui(ui, project.clone(), *ini, *fresh),
+            Screen::Failed(error) => {
+                light(ui, RED, lang.pick("멈췄어요", "Stopped"));
+                ui.label(RichText::new(friendly(error, lang)).size(21.0));
+                ui.add_space(8.0);
+                details(ui, lang, &error.message);
+                ui.add_space(12.0);
+                if ui.button(lang.pick("돌아가기", "Go back")).clicked() {
+                    return Action::Home;
+                }
+                Action::None
+            }
+        }
+    }
+
+    fn checked_ui(&mut self, ui: &mut egui::Ui, source: PathBuf, checked: &Checked) -> Action {
+        let lang = self.lang;
+        let name = source.file_name().map(|name| name.to_string_lossy().to_string()).unwrap_or_default();
+        ui.label(RichText::new(&name).size(26.0).strong());
+        let totals = checked.report["findings"].as_array().map(|rows| (rows.iter().filter(|row| row["level"] == "error").count(), rows.iter().filter(|row| row["level"] == "warning").count())).unwrap_or((0, 0));
+        let custom = checked.report["counts"]["custom"].as_u64().unwrap_or(0);
+        let ready = match &checked.verdict {
+            Verdict::Rejected(reason) => {
+                light(ui, RED, lang.pick("이대로는 바꿀 수 없어요", "This game cannot be converted as it is"));
+                let error = Error::new(lunetile_core::error::Code::Unreviewed, reason.clone());
+                ui.label(friendly(&error, lang));
+                details(ui, lang, reason);
+                false
+            }
+            _ if checked.data_error.is_some() => {
+                let error = checked.data_error.clone().unwrap();
+                light(ui, RED, lang.pick("게임 글자를 읽을 수 없어요", "The game's text could not be read"));
+                ui.label(friendly(&error, lang));
+                details(ui, lang, &error.message);
+                false
+            }
+            Verdict::CustomScripts if totals.0 > 0 => {
+                light(ui, YELLOW, lang.pick("직접 넣은 스크립트에 고칠 곳이 있어요", "Your own scripts need fixes"));
+                ui.label(format!("{} {}", totals.0, lang.pick("곳은 고쳐야 게임이 제대로 돌아가요. 그래도 바꿔 볼 수는 있어요.", "places must be fixed for the game to run correctly. You can still try converting.")));
+                true
+            }
+            Verdict::CustomScripts => {
+                light(ui, YELLOW, lang.pick("바꿀 수 있어요 (직접 넣은 스크립트 있음)", "Ready (with your own scripts)"));
+                ui.label(format!("{custom}{}", lang.pick("개의 직접 넣은 스크립트는 그대로 옮겨요. 그래서 와이드 화면·120Hz는 쓸 수 없어요.", " scripts you added are copied unchanged, so widescreen and 120 Hz are not available.")));
+                true
+            }
+            Verdict::Ready => {
+                light(ui, GREEN, lang.pick("바꿀 준비가 됐어요!", "Ready to convert!"));
+                true
+            }
+        };
+        if totals.0 + totals.1 > 0 {
+            egui::CollapsingHeader::new(lang.pick("검사 결과 자세히 보기", "Show check results")).show(ui, |ui| {
+                let mut text = String::new();
+                for row in checked.report["findings"].as_array().into_iter().flatten() {
+                    text.push_str(&format!("{}:{}: {} [{}] {}\n", row["file"].as_str().unwrap_or(""), row["line"], row["level"].as_str().unwrap_or(""), row["code"].as_str().unwrap_or(""), row["message"].as_str().unwrap_or("")));
+                }
+                copyable(ui, lang, &text);
+            });
+        }
+        if !ready {
+            return Action::None;
+        }
+        if checked.data.len() > 1 {
+            ui.add_space(8.0);
+            ui.label(RichText::new(lang.pick("글자가 제대로 보이는 쪽을 눌러 주세요", "Press the one where the text looks right")).size(22.0).strong());
+            for (encoding, samples) in &checked.data {
+                let selected = self.data_choice == Some(*encoding);
+                let text = format!("{}{}\n{}", if selected { "✔ " } else { "" }, encoding_label(*encoding, lang), samples.join("  ·  "));
+                if ui.add_sized([ui.available_width().min(640.0), 70.0], egui::Button::new(RichText::new(text).size(19.0)).selected(selected)).clicked() {
+                    self.data_choice = Some(*encoding);
+                }
+            }
+        }
+        let custom_scripts = checked.verdict == Verdict::CustomScripts;
+        ui.add_space(8.0);
+        egui::CollapsingHeader::new(lang.pick("고급 설정", "Advanced")).default_open(self.advanced).show(ui, |ui| {
+            ui.add_enabled_ui(!custom_scripts, |ui| {
+                ui.checkbox(&mut self.widescreen, lang.pick("와이드 화면 (1280×720)", "Widescreen (1280×720)"));
+                ui.checkbox(&mut self.high_refresh, lang.pick("120Hz 부드러운 움직임 (저장 파일 형식이 바뀌어요)", "120 Hz smooth motion (changes the save format)"));
+            });
+        });
+        ui.add_space(12.0);
+        let can_convert = checked.data.len() <= 1 || self.data_choice.is_some();
+        let mut action = Action::None;
+        ui.vertical_centered(|ui| {
+            ui.add_enabled_ui(can_convert, |ui| {
+                if big_button(ui, lang.pick("바꾸기", "Convert"), GREEN).clicked() {
+                    action = Action::Convert(Convert {
+                        source: source.clone(),
+                        ini: checked.ini,
+                        data: if checked.data_ascii { None } else { self.data_choice.or(checked.data.first().map(|(encoding, _)| *encoding)) },
+                        widescreen: self.widescreen && !custom_scripts,
+                        high_refresh: self.high_refresh && !custom_scripts,
+                        custom_scripts,
+                    });
+                }
+            });
+            ui.label(RichText::new(format!("{} {}", lang.pick("결과:", "Result:"), lunetile_core::project::path_text(&lunetile_core::migrate::default_output(&source)))).weak().small());
+        });
+        action
+    }
+
+    fn done_ui(&mut self, ui: &mut egui::Ui, project: PathBuf, ini: Option<TextEncoding>, fresh: bool) -> Action {
+        let lang = self.lang;
+        if fresh {
+            light(ui, GREEN, lang.pick("다 바꿨어요!", "All done!"));
+        } else {
+            light(ui, GREEN, lang.pick("Lunetile 게임이에요", "This is a Lunetile game"));
+        }
+        ui.label(RichText::new(lunetile_core::project::path_text(&project)).weak());
+        ui.add_space(12.0);
+        let mut action = Action::None;
+        let busy = self.busy();
+        ui.vertical_centered(|ui| {
+            if big_button(ui, lang.pick("▶ 게임 해 보기", "▶ Play the game"), GREEN).clicked() {
+                if let Err(error) = shell::run_game(&project) {
+                    self.note = Some((RED, error.to_string()));
+                }
+            }
+            if big_button(ui, lang.pick("📂 폴더 열기", "📂 Open folder"), Color32::from_rgb(9, 105, 218)).clicked() {
+                shell::open_folder(&project);
+            }
+            ui.add_enabled_ui(!busy, |ui| {
+                if big_button(ui, lang.pick("🎁 친구에게 보낼 파일 만들기", "🎁 Make a file to share"), Color32::from_rgb(130, 80, 223)).clicked() {
+                    action = Action::Package(project.clone(), ini);
+                }
+            });
+        });
+        if busy {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(lang.pick("작업 중이에요…", "Working…"));
+            });
+        }
+        if let Some((color, text)) = &self.note {
+            ui.label(RichText::new(text).color(*color));
+        }
+        if let Some((zip, report)) = &self.package {
+            ui.add_space(8.0);
+            light(ui, GREEN, lang.pick("바탕화면에 파일을 만들었어요", "The file is on your desktop"));
+            ui.label(lunetile_core::project::path_text(zip));
+            let assets = &report["assets"];
+            let missing = assets["missing"].as_array().map_or(0, Vec::len);
+            if missing > 0 {
+                ui.label(RichText::new(format!("{missing}{}", lang.pick("개 그림·소리 파일을 찾지 못했어요. 친구 PC에서 게임이 멈출 수 있어요.", " pictures or sounds were not found. The game may stop on a friend's PC."))).color(RED));
+            }
+            if assets["rtp_only"].as_array().is_some_and(|rows| !rows.is_empty()) {
+                ui.label(RichText::new(lang.pick("친구 PC에도 RPG Maker XP RTP가 설치되어 있어야 해요.", "Your friend's PC also needs the RPG Maker XP RTP installed.")).color(YELLOW));
+            }
+            if ui.button(lang.pick("파일 있는 곳 열기", "Show the file")).clicked() {
+                shell::show_file(zip);
+            }
+            if missing > 0 {
+                egui::CollapsingHeader::new(lang.pick("찾지 못한 파일 보기", "Show missing files")).show(ui, |ui| {
+                    let text: String = assets["missing"].as_array().into_iter().flatten().map(|row| format!("{}/{} ({})\n", row["folder"].as_str().unwrap_or(""), row["name"].as_str().unwrap_or(""), row["first_use"].as_str().unwrap_or(""))).collect();
+                    copyable(ui, lang, &text);
+                });
+            }
+        }
+        ui.add_space(12.0);
+        egui::CollapsingHeader::new(lang.pick("고급: 스크립트를 메모장 등으로 고치기", "Advanced: edit scripts in a text editor")).show(ui, |ui| {
+            ui.label(lang.pick("스크립트를 Scripts 폴더에 .rb 파일로 꺼내요. 고친 뒤 넣기를 누르면 게임에 들어가요. RPG Maker XP는 닫아 두세요.", "Exports scripts as .rb files into the Scripts folder. After editing, press Import. Keep RPG Maker XP closed."));
+            ui.add_enabled_ui(!busy, |ui| {
+                ui.horizontal(|ui| {
+                    if ui.button(lang.pick("스크립트 꺼내기", "Export scripts")).clicked() {
+                        action = Action::Export(project.clone(), ini);
+                    }
+                    if ui.button(lang.pick("스크립트 넣기", "Import scripts")).clicked() {
+                        action = Action::Import(project.clone(), ini);
+                    }
+                });
+            });
+        });
+        action
+    }
+}
+
+fn details(ui: &mut egui::Ui, lang: Lang, text: &str) {
+    egui::CollapsingHeader::new(lang.pick("자세히 보기", "Details")).show(ui, |ui| copyable(ui, lang, text));
+}
+
+fn copyable(ui: &mut egui::Ui, lang: Lang, text: &str) {
+    if ui.button(lang.pick("복사하기", "Copy")).clicked() {
+        ui.ctx().copy_text(text.to_string());
+    }
+    ui.label(RichText::new(text).monospace().small());
+}
