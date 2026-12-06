@@ -9,6 +9,9 @@ license.workspace = true
 name = "lunetile-studio"
 path = "src/main.rs"
 
+[build-dependencies]
+embed-resource = "=3.0.12"
+
 [dependencies]
 lunetile-core = { path = "../core" }
 # wgpu (DirectX 12, with a software fallback) also runs where OpenGL is missing, such as Windows Sandbox.

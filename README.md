@@ -34,7 +34,7 @@ Lunetile은 RPG Maker의 공식 제품이 아니며 해당 제품의 개발사·
 
 [고급 설정]에서 와이드 화면(1280×720)과 120Hz를 켤 수 있습니다. 이미 바꾼 게임을 넣으면 실행·ZIP 만들기 화면으로 바로 가고, 스크립트를 `.rb` 파일로 꺼내 고친 뒤 다시 넣을 수 있습니다. 화면 오른쪽 위에서 영어로 바꿀 수 있습니다.
 
-**Windows의 보호 경고:** 아직 코드 서명이 없어 처음 실행할 때 "Windows의 PC 보호" 창이 뜰 수 있습니다. [추가 정보]를 누른 뒤 [실행]을 누르세요. 받은 파일이 맞는지는 `SHA256SUMS.txt`와 `Get-FileHash Lunetile-Tools.exe -Algorithm SHA256` 결과를 비교해 확인할 수 있습니다.
+**Windows의 보호 경고:** 아직 코드 서명이 없어 처음 실행할 때 "Windows의 PC 보호" 창이 뜰 수 있습니다. [추가 정보]를 누른 뒤 [실행]을 누르세요. 받은 파일이 맞는지는 `SHA256SUMS.txt`와 `Get-FileHash Lunetile-Tools.exe -Algorithm SHA256` 결과를 비교해 확인할 수 있습니다. 백신이 파일을 막거나 지우면 해시가 맞는지 먼저 확인한 뒤 백신 회사에 오탐으로 신고하세요(Microsoft Defender는 [파일 제출](https://www.microsoft.com/wdsi/filesubmission) 페이지). 도구는 변환에 쓰는 `rgssxp-ruby.exe`와 `Lunetile.dll`을 `%LOCALAPPDATA%\Lunetile\tools`에 꺼내 실행하므로, 일부 백신이 이 동작을 의심할 수 있습니다.
 
 현재 RPG Maker XP 게임만 바꿉니다. VX Ace는 [VX Ace 안내](docs/VXA.md)의 명령줄 변환기를 사용하세요. 도구는 실행할 때 내장한 `Lunetile.dll`과 검사 도우미를 `%LOCALAPPDATA%\Lunetile\tools\`에 풀어 해시를 확인한 뒤 사용합니다.
 

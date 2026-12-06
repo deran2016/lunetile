@@ -2,7 +2,7 @@
 
 ## 2026-12-05 Lunetile 도구 (Rust 단일 exe)
 
-`tools/studio/`에 XP 변환·스크립트 검사·스크립트 동기화·배포 ZIP 만들기를 Rust로 옮겼습니다. 그림 화면 도구 `lunetile-studio.exe`(릴리스 이름 `Lunetile-Tools.exe`)와 명령줄 도구 `lunetile.exe`는 정적 CRT로 빌드했고, 둘 다 `VCRUNTIME140`·`MSVCP140`·`api-ms-win-crt-*`를 import하지 않습니다. `sync_scripts.py`·`check_scripts.py`·`package_game.py`는 지웠고, 해당 테스트는 `lunetile` CLI를 대상으로 바꿨습니다. VX Ace 변환과 런타임 검증 스크립트가 쓰는 `migrate_project.py`는 기준 구현으로 남겼습니다.
+`tools/studio/`에 XP 변환·스크립트 검사·스크립트 동기화·배포 ZIP 만들기를 Rust로 옮겼습니다. 그림 화면 도구 `lunetile-studio.exe`(릴리스 이름 `Lunetile-Tools.exe`)와 명령줄 도구 `lunetile.exe`는 정적 CRT로 빌드했고, 둘 다 `VCRUNTIME140`·`MSVCP140`·`api-ms-win-crt-*`를 import하지 않습니다. `sync_scripts.py`·`check_scripts.py`·`package_game.py`는 지웠고, 해당 테스트는 `lunetile` CLI를 대상으로 바꿨습니다. VX Ace 변환과 런타임 검증 스크립트가 쓰는 `migrate_project.py`는 기준 구현으로 남겼습니다. 두 exe에는 버전 정보(제품 `Lunetile`, 회사 `Lunetile project`)와 manifest(`asInvoker`, Windows 10/11, PerMonitorV2, Common Controls 6)를 넣었습니다. 서명하지 않은 exe를 백신이 덜 의심하게 하려는 것이며, 코드 서명은 아직 없습니다. 이 PC는 Microsoft Defender가 꺼져 있어(AhnLab V3 사용) Defender 판정은 확인하지 않았습니다.
 
 | 명령 | 결과 |
 |---|---|
@@ -15,8 +15,8 @@
 
 | 파일 | SHA-256 |
 |---|---|
-| `lunetile-studio.exe` | `5c49de5daa08f2cb3629536473130c5acb6073d571b8a88b5ce5a7c588e6b200` |
-| `lunetile.exe` | `87de76493d377eedc33e7ecd5490f73e1a9d53ff869b49d765dd489a1e9cdaf7` |
+| `lunetile-studio.exe` | `897da48b54bf98b33a7cca63057a5504eef76204424fafb5cd2c29f18ab0a223` |
+| `lunetile.exe` | `be0c7a0322f150aae68781ff3f8e51c36619774f2424a71fb9eec734bf611779` |
 | 내장한 `Lunetile.dll` | `ea2d6b78ef0ba8fd98a40d65e3a2319614aa2565b89d2f6a93148549b3847373` |
 | 내장한 `rgssxp-ruby.exe` | `59a04d7eb75a5ee77db88572254f5ad2166fb516f5739e258d9a2bc6a22e38a5` |
 
