@@ -1,5 +1,5 @@
 """Verify build outputs and the supplied template launcher."""
-import argparse,ast,json,re,subprocess,sys
+import argparse,ast,json,os,re,subprocess,sys
 from pathlib import Path
 from inspect_runtime import inspect
 
@@ -16,6 +16,19 @@ def check_skips(log):
  if unexpected:raise RuntimeError('Tests skipped in CI: '+'; '.join(unexpected))
  if count>len(reasons):raise RuntimeError(f'{count} tests skipped but only {len(reasons)} reasons found')
  return reasons
+
+def failures(log):
+ """The unittest failure sections of a log, or its last lines when there are none."""
+ found=re.findall(r'^={70}\n((?:FAIL|ERROR): .*?)(?=^={70}$|^-{70}\nRan )',log,re.M|re.S)
+ return [text.strip() for text in found] or ['\n'.join(log.strip().splitlines()[-40:])]
+
+def show_failures(name,log):
+ """Print what failed; on GitHub also as annotations, which are readable without opening the log."""
+ for text in failures(log)[:10]:
+  print(f'--- {name} ---\n{text}',flush=True)
+  if os.environ.get('GITHUB_ACTIONS')=='true':
+   escaped=text[-3500:].replace('%','%25').replace('\r','%0D').replace('\n','%0A')
+   print(f'::error title={name} failed::{escaped}',flush=True)
 
 def verify(output,unit_only=False):
  output.mkdir(parents=True,exist_ok=False)
@@ -39,8 +52,13 @@ def verify(output,unit_only=False):
    with (output/(name+'.log')).open('w',encoding='utf-8') as log:
     result=subprocess.run(command,cwd=ROOT,stdout=log,stderr=subprocess.STDOUT,timeout=480 if name=='network' else 300)
    report['steps'].append({'name':name,'exit_code':result.returncode})
-   if result.returncode:raise RuntimeError(name+' failed; see '+str(output/(name+'.log')))
-   if name=='unit':report['skipped_tests']=check_skips((output/'unit.log').read_text(encoding='utf-8',errors='replace'))
+   text=(output/(name+'.log')).read_text(encoding='utf-8',errors='replace')
+   if result.returncode:
+    show_failures(name,text);raise RuntimeError(name+' failed; see '+str(output/(name+'.log')))
+   if name=='unit':
+    try:report['skipped_tests']=check_skips(text)
+    except RuntimeError as error:
+     show_failures('unit skips',str(error));raise
   if unit_only:
    report['passed']=True;return report
   report['launcher_skipped']=json.loads((output/'launcher-smoke/skipped.json').read_text(encoding='utf-8'))
