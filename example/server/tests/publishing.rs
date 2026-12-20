@@ -2,7 +2,7 @@
 use lunetile_mmo_server::*;
 use std::{collections::{BTreeMap,BTreeSet},fs,path::PathBuf,time::{Instant,Duration,SystemTime,UNIX_EPOCH}};
 fn fixture()->(World,String,String){
- let source=PathBuf::from(env!("CARGO_MANIFEST_DIR"));let root=source.join("target/test-data").join(format!("snapshot-{}-{}",std::process::id(),SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));fs::create_dir_all(root.join("data")).unwrap();
+ static NEXT:std::sync::atomic::AtomicU64=std::sync::atomic::AtomicU64::new(0);let source=PathBuf::from(env!("CARGO_MANIFEST_DIR"));let root=source.join("target/test-data").join(format!("snapshot-{}-{}-{}",std::process::id(),SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos(),NEXT.fetch_add(1,std::sync::atomic::Ordering::Relaxed)));fs::create_dir_all(root.join("data")).unwrap();
  for name in ["server","maps","items","npcs","growth","skills","monsters","progression","services","particles"]{fs::copy(source.join(format!("data/{name}.json")),root.join(format!("data/{name}.json"))).unwrap();}
  let mut w=World::load(&root).unwrap();let a=w.login(Command::Register{protocol:PROTOCOL,name:"snapshot A".into()}).unwrap().0;let b=w.login(Command::Register{protocol:PROTOCOL,name:"snapshot B".into()}).unwrap().0;(w,a,b)
 }

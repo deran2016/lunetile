@@ -130,7 +130,7 @@ mod tests {
  use super::*;
  #[test]fn crc_matches_standard_vector(){assert_eq!(crc(b"123456789"),0xcbf43926);}
  fn fixture()->(World,String,String){
-  let source=PathBuf::from(env!("CARGO_MANIFEST_DIR"));let root=source.join("target/test-data").join(format!("wal-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));fs::create_dir_all(root.join("data")).unwrap();
+  static NEXT:std::sync::atomic::AtomicU64=std::sync::atomic::AtomicU64::new(0);let source=PathBuf::from(env!("CARGO_MANIFEST_DIR"));let root=source.join("target/test-data").join(format!("wal-{}-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos(),NEXT.fetch_add(1,std::sync::atomic::Ordering::Relaxed)));fs::create_dir_all(root.join("data")).unwrap();
   for name in ["server","maps","items","npcs","growth","skills","monsters","progression","services","particles"]{fs::copy(source.join(format!("data/{name}.json")),root.join(format!("data/{name}.json"))).unwrap();}
   let mut w=World::load(&root).unwrap();let a=w.login(Command::Register{protocol:PROTOCOL,name:"WAL A".into()}).unwrap().0;let b=w.login(Command::Register{protocol:PROTOCOL,name:"WAL B".into()}).unwrap().0;fs::create_dir_all(root.join("transactions")).unwrap();(w,a,b)
  }

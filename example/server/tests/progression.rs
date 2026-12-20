@@ -2,7 +2,7 @@
 use lunetile_mmo_server::*;
 use std::{fs,path::PathBuf,time::{Duration,Instant,SystemTime,UNIX_EPOCH}};
 fn fixture()->World {
-    let source=PathBuf::from(env!("CARGO_MANIFEST_DIR"));let root=source.join("target/test-data").join(format!("progress-{}-{}",std::process::id(),SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
+    static NEXT:std::sync::atomic::AtomicU64=std::sync::atomic::AtomicU64::new(0);let source=PathBuf::from(env!("CARGO_MANIFEST_DIR"));let root=source.join("target/test-data").join(format!("progress-{}-{}-{}",std::process::id(),SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos(),NEXT.fetch_add(1,std::sync::atomic::Ordering::Relaxed)));
     fs::create_dir_all(root.join("data")).unwrap();
     for name in ["server","maps","items","npcs","growth","skills","monsters","progression"] {fs::copy(source.join(format!("data/{name}.json")),root.join(format!("data/{name}.json"))).unwrap();}
     World::load(&root).unwrap()

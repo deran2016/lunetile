@@ -106,7 +106,7 @@ impl Accounts {
 mod tests {
  use super::*;
  fn fixture()->World {
-  let source=PathBuf::from(env!("CARGO_MANIFEST_DIR"));let root=source.join("target/test-data").join(format!("accounts-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));fs::create_dir_all(root.join("data")).unwrap();
+  static NEXT:std::sync::atomic::AtomicU64=std::sync::atomic::AtomicU64::new(0);let source=PathBuf::from(env!("CARGO_MANIFEST_DIR"));let root=source.join("target/test-data").join(format!("accounts-{}-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos(),NEXT.fetch_add(1,std::sync::atomic::Ordering::Relaxed)));fs::create_dir_all(root.join("data")).unwrap();
   for n in ["server","maps","items","npcs","growth","skills","monsters","progression","services","particles"]{fs::copy(source.join(format!("data/{n}.json")),root.join(format!("data/{n}.json"))).unwrap();}World::load(&root).unwrap()
  }
  #[test]fn windows_pbkdf2_matches_sha256_vector(){assert_eq!(hex(&derive("password",b"salt",1).unwrap()),"120fb6cffcf8b32c43e7225256c4f837a86548c92ccc35480805987cb70be17b");}
