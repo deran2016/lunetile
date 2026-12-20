@@ -2,7 +2,10 @@ import hashlib,json,shutil,sys,tempfile,unittest,zipfile
 from pathlib import Path
 from unittest.mock import patch
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'scripts'))
+from package_runtime import NOTICES,copy_notices
 from package_template import package,runtime_patch_archive
+
+ROOT=Path(__file__).resolve().parents[1]
 
 class TemplatePackageTests(unittest.TestCase):
  def setUp(self):
@@ -13,10 +16,14 @@ class TemplatePackageTests(unittest.TestCase):
   for name in ('Game.exe','Game.ini','Game.rxproj','RGSS104E.dll','Save1.rxdata','private.log'):(self.source/name).write_bytes(b'original')
   (self.source/'Data').mkdir()
   for name in ('Scripts','Map001','System'):(self.source/f'Data/{name}.rxdata').write_bytes(name.encode())
-  for name in ('LICENSE','artifact.json','ruby.lock.json','dependencies.lock.json','ruby-msvc32-size-fetch-add.patch','rgssxp-ruby.exe'):(self.runtime/name).write_bytes(b'notice')
+  for name in ('LICENSE','artifact.json','ruby.lock.json','dependencies.lock.json','ruby-msvc32-size-fetch-add.patch','ruby-msvc32-static-crt-pioinfo.patch','rgssxp-ruby.exe'):(self.runtime/name).write_bytes(b'notice')
   (self.runtime/'Lunetile.dll').write_bytes(b'new runtime')
-  for name in ('docs','licenses'):(self.runtime/name).mkdir()
-  (self.runtime/'licenses/notice').write_bytes(b'original notice')
+  (self.runtime/'docs').mkdir()
+  # Same copy step as package_runtime.py, fed with the pinned notices laid out like build/runtime-deps.
+  deps=self.root/'deps'
+  for name,source in NOTICES.items():
+   (deps/source).parent.mkdir(parents=True,exist_ok=True);shutil.copy2(ROOT/'licenses'/name,deps/source)
+  self.deps=deps;copy_notices(self.runtime/'licenses',deps/'ruby',deps)
   (self.runtime/'docs/history.md').write_bytes(b'historical documentation')
   (self.runtime/'verification.json').write_text(json.dumps({'passed':True,'runtime_sha256':hashlib.sha256(b'new runtime').hexdigest()}))
   self.expansion=patch('package_template.expand_map',return_value={'size_after':[40,23,3]})
@@ -45,12 +52,21 @@ class TemplatePackageTests(unittest.TestCase):
   self.assertFalse((self.output/'rgssxp-ruby.exe').exists())
   self.assertEqual({p.name for p in self.output.iterdir()},{'Game.exe','Game.ini','Game.rxproj','Lunetile.dll','Data','Graphics','Audio','README.txt','LICENSE','licenses'})
   self.assertEqual({p.relative_to(self.diagnostics).as_posix() for p in self.diagnostics.rglob('*') if p.is_file()},
-   {'migration/manifest.json','migration/stock-performance.rb','artifact.json','verification.json','ruby.lock.json','dependencies.lock.json','ruby-msvc32-size-fetch-add.patch','template-source.json','template-map.json','SHA256SUMS.json'})
+   {'migration/manifest.json','migration/stock-performance.rb','artifact.json','verification.json','ruby.lock.json','dependencies.lock.json','ruby-msvc32-size-fetch-add.patch','ruby-msvc32-static-crt-pioinfo.patch','template-source.json','template-map.json','SHA256SUMS.json'})
   self.assertEqual((self.diagnostics/'migration/stock-performance.rb').read_bytes(),b'optimized helper')
-  self.assertEqual((self.output/'licenses/notice').read_bytes(),b'original notice')
+  # Only theora is VX Ace specific; WebView2's loader is linked into both DLLs.
+  shipped={p.name for p in (self.output/'licenses').iterdir()}
+  self.assertEqual(shipped,{p.name for p in (ROOT/'licenses').iterdir()}-{'theora-COPYING'})
+  self.assertIn('webview2.txt',shipped)
+  for name in shipped:self.assertEqual((self.output/'licenses'/name).read_bytes(),(ROOT/'licenses'/name).read_bytes())
+  self.assertNotIn('Visual C++',(self.output/'README.txt').read_text(encoding='utf-8'))
   self.assertEqual(json.loads((self.diagnostics/'SHA256SUMS.json').read_text()),hashes)
   self.assertEqual(json.loads((self.diagnostics/'template-map.json').read_text())['size_after'],[40,23,3])
   for name,digest in hashes.items():self.assertEqual(hashlib.sha256((self.output/name).read_bytes()).hexdigest(),digest)
+
+ def test_notice_that_differs_from_the_pinned_source_is_rejected(self):
+  (self.deps/NOTICES['zlib-LICENSE']).write_bytes(b'newer notice')
+  with self.assertRaises(ValueError):copy_notices(self.root/'stale',self.deps/'ruby',self.deps)
 
  def test_wrong_runtime_hash_is_rejected_without_output(self):
   (self.runtime/'Lunetile.dll').write_bytes(b'unverified')
@@ -61,7 +77,7 @@ class TemplatePackageTests(unittest.TestCase):
  def test_runtime_patch_contains_no_data_saves_or_config(self):
   target=self.root/'patch.zip';runtime_patch_archive(self.runtime,target)
   with zipfile.ZipFile(target) as zipped:
-   self.assertEqual(set(zipped.namelist()),{'Lunetile.dll','LICENSE','licenses/notice','README.txt'})
+   self.assertEqual(set(zipped.namelist()),{'Lunetile.dll','LICENSE','README.txt'}|{'licenses/'+name for name in NOTICES})
    self.assertEqual(zipped.read('Lunetile.dll'),b'new runtime')
    self.assertIn(hashlib.sha256(b'new runtime').hexdigest(),zipped.read('README.txt').decode('utf-8'))
 

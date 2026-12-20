@@ -235,7 +235,7 @@ pub fn read_project_ini(raw: &[u8], encoding: Option<TextEncoding>) -> Result<(I
     let (text, chosen) = if raw.starts_with(&[0xff, 0xfe]) || raw.starts_with(&[0xfe, 0xff]) {
         let little = raw[0] == 0xff;
         let body = &raw[2..];
-        if body.len() % 2 != 0 {
+        if !body.len().is_multiple_of(2) {
             return Err(Error::new(Code::Encoding, format!("Game.ini: invalid UTF-16 bytes at offset {}", body.len() - 1)));
         }
         let units: Vec<u16> = body.chunks(2).map(|pair| if little { u16::from_le_bytes([pair[0], pair[1]]) } else { u16::from_be_bytes([pair[0], pair[1]]) }).collect();

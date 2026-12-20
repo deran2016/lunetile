@@ -1,0 +1,31 @@
+name: Dependency audit
+
+on:
+  schedule:
+    - cron: '17 3 * * 1'
+  push:
+    branches: [main]
+    paths: ['**/Cargo.lock', '.github/workflows/audit.yml']
+  pull_request:
+    paths: ['**/Cargo.lock', '.github/workflows/audit.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  cargo-audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/bin/cargo-audit
+          key: cargo-audit-0.23.0-${{ runner.os }}
+      - run: command -v cargo-audit || cargo install cargo-audit --locked --version 0.23.0
+      - run: cargo audit --file tools/studio/Cargo.lock
+      - if: always()
+        run: cargo audit --file example/server/Cargo.lock

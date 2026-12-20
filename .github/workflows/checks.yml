@@ -1,0 +1,110 @@
+name: Checks
+
+# Runs untrusted pull request code: read-only token, no secrets, nothing published.
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # The toolchain file in tools/studio does not apply to commands run from the repository root.
+  RUSTUP_TOOLCHAIN: 1.94.0
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_DEV_DEBUG: '0'
+
+jobs:
+  rust:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            build/clippy-target
+            build/example-server-target
+          key: rust-checks-${{ env.RUSTUP_TOOLCHAIN }}-${{ hashFiles('tools/studio/Cargo.lock', 'example/server/Cargo.lock') }}
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal --component clippy
+      - name: Lint Lunetile tools
+        run: cargo clippy --locked --manifest-path tools/studio/Cargo.toml --target-dir build/clippy-target --all-targets -- -D warnings
+      - name: Check crate notices
+        run: python -X utf8 -B scripts/collect_rust_notices.py --check
+      - name: Test the example server with synthetic data
+        run: python -X utf8 -B scripts/test_example_server.py build/example-server-test
+
+  # main runs the full build and all runtime checks in release.yml.
+  pull-request-build:
+    if: github.event_name != 'push'
+    runs-on: windows-2022
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Install development dependencies
+        run: python -m pip install -r requirements-dev.txt
+      - id: ruby-key
+        name: Identify the Ruby build inputs
+        run: ./scripts/ci_ruby_cache_key.ps1
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            build/runtime-deps
+            build/runtime-ruby-x86
+          key: ${{ steps.ruby-key.outputs.key }}
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            tools/studio/target
+          key: tools-${{ env.RUSTUP_TOOLCHAIN }}-${{ hashFiles('tools/studio/Cargo.lock') }}
+      - name: Build Windows x86 runtime
+        run: |
+          $ruby = (Get-Command ruby.exe -ErrorAction Stop).Source
+          & ./scripts/build_runtime.ps1 -BaseRuby $ruby
+      - name: Build and test Lunetile tools
+        run: |
+          rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal
+          cargo test --locked --manifest-path tools/studio/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { throw 'cargo test failed' }
+          cargo build --locked --release --manifest-path tools/studio/Cargo.toml -p lunetile
+          if ($LASTEXITCODE -ne 0) { throw 'cargo build failed' }
+      - name: Run unit tests
+        run: python -X utf8 -B scripts/verify_ci.py build/ci-verification --unit-only
+      - name: Upload build diagnostics
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pull-request-diagnostics
+          path: |
+            build/runtime-ruby-x86/**/*.log
+            build/runtime-ruby-x86/**/gate.json
+            build/ci-verification/*.json
+            build/ci-verification/*.log
+          if-no-files-found: ignore

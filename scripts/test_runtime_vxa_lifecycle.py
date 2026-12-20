@@ -35,6 +35,7 @@ def inject(output,message,errors):
 
 def main():
  parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('output',type=Path)
+ parser.add_argument('--dll',type=Path,default=ROOT/'build/runtime-native/bin/Release/LunetileVXA.dll')
  args=parser.parse_args();out=args.output.resolve();out.mkdir(parents=True,exist_ok=False)
  movie=out/'owned.ogv';bad=out/'bad.ogv';bad.write_bytes(b'OggS'+b'\0'*40)
  ffmpeg=shutil.which('ffmpeg')
@@ -67,7 +68,7 @@ rgss_main do
 end
 """.encode()
    errors=[];injector=threading.Thread(target=inject,args=(target,action,errors));injector.start()
-   try:reports[f'{mode}-{action}']=run(target,source,timeout=60)
+   try:reports[f'{mode}-{action}']=run(target,source,dll=args.dll,timeout=60)
    finally:injector.join()
    assert not errors,errors
  (out/'summary.json').write_text(json.dumps({'passed':True,'scope':'Synthetic HWND-scoped F12/WM_CLOSE; original launcher, error recovery and native movie cleanup; not physical keyboard testing','runs':reports},indent=2))

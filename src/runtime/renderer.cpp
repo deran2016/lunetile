@@ -99,6 +99,19 @@ struct Renderer {
         checked(device->CreateRenderTargetView(out.texture.Get(),nullptr,&out.target),"Create surface target");
         checked(device->CreateShaderResourceView(out.texture.Get(),nullptr,&out.view),"Create surface view");
     }
+    void log_adapter(){
+        ComPtr<IDXGIDevice> dxgi;ComPtr<IDXGIAdapter> adapter;DXGI_ADAPTER_DESC desc{};
+        if(FAILED(device.As(&dxgi))||FAILED(dxgi->GetAdapter(&adapter))||FAILED(adapter->GetDesc(&desc)))return;
+        char name[512]{};WideCharToMultiByte(CP_UTF8,0,desc.Description,-1,name,sizeof(name)-1,nullptr,nullptr);
+        runtime_log(std::string("GPU: ")+name);
+    }
+    [[noreturn]] void present_failed(HRESULT result){
+        char error[320];
+        if(result==DXGI_ERROR_DEVICE_REMOVED||result==DXGI_ERROR_DEVICE_RESET||result==DXGI_ERROR_DEVICE_HUNG)
+            sprintf_s(error,"The graphics device stopped (Present 0x%08lx, reason 0x%08lx). A graphics driver update, reset or removal does this; restart the game.",result,device->GetDeviceRemovedReason());
+        else sprintf_s(error,"Present failed (HRESULT 0x%08lx)",result);
+        throw std::runtime_error(error);
+    }
     void initialize() {
         if(ready) return;
         if(device) throw std::runtime_error("Renderer initialization previously failed");
@@ -125,6 +138,7 @@ struct Renderer {
         // Our window procedure owns Alt+Enter and geometry; DXGI must not change them again.
         ComPtr<IDXGIFactory> factory;
         checked(swap->GetParent(IID_PPV_ARGS(&factory)),"Get swap-chain factory");
+        log_adapter();
         checked(factory->MakeWindowAssociation(window,DXGI_MWA_NO_WINDOW_CHANGES),"Disable automatic DXGI window changes");
         ComPtr<ID3D11Texture2D> buffer;
         checked(swap->GetBuffer(0,IID_PPV_ARGS(&buffer)),"Get back buffer");
@@ -478,7 +492,7 @@ VALUE present(VALUE,VALUE commands,VALUE progress,VALUE mask_value,VALUE vague){
             r.batches.scene_ms=r.scene_ms;
             HRESULT displayed=r.swap->Present(0,r.refresh.high()?DXGI_PRESENT_DO_NOT_WAIT:0);
             if(displayed==DXGI_ERROR_WAS_STILL_DRAWING||displayed==DXGI_STATUS_OCCLUDED)++r.refresh.dropped;
-            else{checked(displayed,"Present");++r.refresh.presented;}
+            else{if(FAILED(displayed))r.present_failed(displayed);++r.refresh.presented;}
             LARGE_INTEGER end{};QueryPerformanceCounter(&end);
             r.present_ms=1000.0*(end.QuadPart-before_present.QuadPart)/r.frequency.QuadPart;
             r.batches.present_ms=r.present_ms;
@@ -778,5 +792,8 @@ void init_graphics(){
 #endif
 }
 
+std::string graphics_summary(){
+    return std::to_string(renderer.width)+"x"+std::to_string(renderer.height)+", "+(renderer.refresh.high()?"stock120":"legacy")+" timing, "+std::to_string(renderer.refresh.output)+" FPS output";
+}
 int graphics_time_scale(){return renderer.refresh.high()?120/engine_rate:1;}
 void graphics_input_size(int& width,int& height){width=renderer.width;height=renderer.height;}

@@ -1,5 +1,58 @@
 # 독립 저장소 분리 검증
 
+## 2026-12-20 alpha.19 준비: 안정성·호환성·도구·CI (로컬, 커밋·게시 전)
+
+변경 내용은 [alpha.19 릴리스 설명](releases/v0.1.0-alpha.19.md)에 있습니다. 아래 결과는 모두 다음 파일로 얻었습니다.
+
+| 파일 | SHA-256 |
+|---|---|
+| `Lunetile.dll` | `43df64950cde3afb21c2686d9e7a0e831ab7bae941ff804ee0eab4c972f315b3` |
+| `LunetileVXA.dll` | `e74deac993a50522046e305961e0a9ee06362deceb9edd8fda0a59ac33f07813` |
+| `rgssxp-ruby.exe` | `c97d425f184553de4011ead84717b8e40de2538b730c7c793f0e4a53f633a001` |
+| `lunetile-studio.exe` | `19fba5bfe27ef36086604c2b4fe16f98634113a65b2bdb8e2ca466ff2cf2d4e8` |
+| `lunetile.exe` | `a5c027742457066bcee47415771562b09f28af5c90516b9ed79eb53cef084f85` |
+
+### 자동 검사
+
+| 명령 | 결과 |
+|---|---|
+| `scripts/build_runtime.ps1` | 성공 |
+| `scripts/inspect_runtime.py` (XP·`--engine vxa`·`--engine helper`) | 통과 |
+| `cargo +1.94.0 test --locked --manifest-path tools/studio/Cargo.toml` | 32 passed |
+| `cargo +1.94.0 clippy … --all-targets -- -D warnings` | 경고 없음 |
+| Python 단위 테스트 전체(네 묶음 동시 실행) | 287 tests OK, 건너뜀 없음 |
+| `scripts/verify_runtime.py build/alpha19-release --mode release` | PASS, 390초, 게임 프로세스 102개. VX Ace 매체·영상 중 F12/종료, XP·VX Ace 통신 포함. MMO 배포본 검사와 장시간 성능 비교는 선택 항목이라 실행하지 않음 |
+| `scripts/test_runtime_audio.py` | 통과 |
+| `scripts/test_runtime_vxa.py … --stock` | 통과 |
+| `scripts/test_runtime_order.py` | 원본 DLL과 230개 비교 일치 |
+| `scripts/test_example_server.py` | 90 passed |
+| `scripts/collect_rust_notices.py --check` | 최신 |
+| `cargo audit` 0.23.0 (도구·예제 서버) | 취약점 0건. 관리 중단 알림(`ttf-parser`, `zbus_names`, `zvariant`)과 철회된 `owned_ttf_parser` 경고는 GUI 라이브러리에 남아 있음 |
+
+`tests/runtime_compat_expected.txt`는 원본 `RGSS104E.dll`에서 기록한 값이며, `Win32API`·글꼴·Hash 동작 65개 항목이 일치합니다.
+
+### 실패했다가 고친 검사
+
+예제 서버의 `progression` 테스트가 여섯 번 중 여섯 번 다른 위치에서 `액세스가 거부되었습니다`(오류 5)로 실패했습니다. 계측으로 저장 파일의 마지막 교체(`MoveFileExW`)가 원인임을 확인했습니다. 다른 프로그램이 새 파일을 잠깐 여는 동안 교체하면 바로 실패했고, 운영 중인 서버에서도 저장 실패가 될 수 있었습니다. 약 0.5초 안에서 다시 시도하도록 고친 뒤 같은 테스트가 10회 연속 통과했습니다. 어떤 프로그램이 파일을 열었는지는 확인하지 않았습니다.
+
+### 화면 확인
+
+`template-xp` 복사본으로 그림 화면 도구를 실행해 창을 캡처하고 버튼을 눌렀습니다. 클릭은 창 메시지로 보냈습니다.
+
+- `Game.rgssad`만 있는 게임: "바꿀 준비가 됐어요!"
+- 이벤트 스크립트가 있는 게임: 맵·이벤트·페이지·명령 번호 네 곳을 표시
+- RPG Maker XP가 `Game.ini`를 되돌린 변환본: [설정 다시 맞추기] 후 `Lunetile.dll`로 복구
+- DLL이 다른 변환본: [Lunetile 바꾸기] 후 새 DLL로 교체하고 이전 파일을 `migration/runtime-backup/`에 보관
+- [친구에게 보낼 파일 만들기] → 제외 목록에서 `manual.pdf` 선택 → 다시 만든 ZIP에 포함. 시험에서 바탕화면에 생긴 파일은 지웠습니다.
+
+스크립트 오류 창과 `print` 대화 상자는 같은 소스의 이전 빌드에서 직접 확인했습니다.
+
+### 확인하지 않은 것
+
+- 새 GitHub Actions 작업(`checks.yml`, `audit.yml`)과 바뀐 `release.yml`은 로컬에서 문법과 정책만 검사했습니다. GitHub에서 실행하지 않았으며, `main`의 이전 빌드 실패 원인도 확정하지 못했습니다.
+- 그래픽 장치가 멈췄을 때의 오류 경로는 실제 장치 손실로 시험하지 않았습니다.
+- 실제 사용자 게임의 장시간 플레이와 다른 PC에서의 실행은 확인하지 않았습니다.
+
 ## 2026-12-05 Lunetile 도구 (Rust 단일 exe)
 
 `tools/studio/`에 XP 변환·스크립트 검사·스크립트 동기화·배포 ZIP 만들기를 Rust로 옮겼습니다. 그림 화면 도구 `lunetile-studio.exe`(릴리스 이름 `Lunetile-Tools.exe`)와 명령줄 도구 `lunetile.exe`는 정적 CRT로 빌드했고, 둘 다 `VCRUNTIME140`·`MSVCP140`·`api-ms-win-crt-*`를 import하지 않습니다. `sync_scripts.py`·`check_scripts.py`·`package_game.py`는 지웠고, 해당 테스트는 `lunetile` CLI를 대상으로 바꿨습니다. VX Ace 변환과 런타임 검증 스크립트가 쓰는 `migrate_project.py`는 기준 구현으로 남겼습니다. 두 exe에는 버전 정보(제품 `Lunetile`, 회사 `Lunetile project`)와 manifest(`asInvoker`, Windows 10/11, PerMonitorV2, Common Controls 6)를 넣었습니다. 서명하지 않은 exe를 백신이 덜 의심하게 하려는 것이며, 코드 서명은 아직 없습니다. 이 PC는 Microsoft Defender가 꺼져 있어(AhnLab V3 사용) Defender 판정은 확인하지 않았습니다.
@@ -123,6 +176,11 @@ WebView2 패널을 공통 내장했습니다. Ruby `Lunetile::Browser`로 HTTP/H
 
 중간 후보의 성능 실패는 보존했으며 최종 후보와 구분합니다. 실제 물리 IME 조합·스캔아웃·장기 내구성·모든 PC/플러그인 호환성은 검증하지 않았습니다. 원격 푸시·릴리스·CI 실행은 하지 않았습니다. 결과 폴더는 `build/submit-text-delivery-20261025/`입니다. 아래 과거 기록은 당시 DLL에 대한 증거입니다.
 
+### 교체 ZIP 실행 확인
+
+새 폴더에 alpha.14 전체 템플릿 ZIP을 압축 해제하고 이번 교체 ZIP의 DLL만 적용했습니다. 두 엔진에서 원본 RGSS DLL 없이 타이틀→맵→메뉴→F12 타이틀 복귀→정상 종료를 확인했습니다. 엔진별 프로젝트 입력 29개의 해시는 DLL 교체 전후 같았습니다. 타이틀/맵/메뉴/리셋 캡처 8장을 직접 검토했습니다. 캡처의 색상 표현은 이전 검증본과 같았으며 원본 RGSS와의 색상 일치 인증은 아닙니다. 원본/개인 파일 178개 해시를 전달 직전에도 다시 확인했습니다.
+
+교체 ZIP 두 개의 DLL은 성능/회귀 검사에 사용한 해시와 정확히 같습니다. 모든 ZIP CRC와 소스 해시 목록을 검증했습니다. 진단 ZIP에는 전후 해시, 세 성능 보고서, 픽셀/배치/사용자 훅 결과, LRU/업로드 검사 결과, 압축 해제 실행 결과와 중간 실패 보고서 5개를 포함합니다. 원본 RGSS DLL·프로젝트 데이터·개인 저장·로그·프로필은 포함하지 않습니다. 최종 런타임/게임 및 MMO 스크립트·서버·프로토콜은 측정 이후 변경하지 않았고 원격 게시도 하지 않았습니다.
 
 ## XP 타일 캐시·VXA 타일 해석 경량화 (2026-10-25, 로컬 미게시)
 
@@ -150,6 +208,9 @@ VXA 해석은 정지 50.9%/이동 45.9% 감소했습니다. 타일 중간 예약
 
 원격 CI/푸시/릴리스는 실행하지 않았습니다. GUI 입력은 격리 창의 논리 입력과 WM_CHAR 확정 한글이며 물리 IME 조합 검증이 아닙니다. 물리 스캔아웃·장기 내구성·모든 플러그인/PC의 120FPS는 인증하지 않습니다. 새 ZIP의 CRC/동일 DLL 및 압축 해제 실행 결과는 로컬 전달 폴더의 진단 자료에 함께 기록합니다.
 
+### 교체 ZIP 실행 확인
+
+새 폴더에 alpha.14의 전체 템플릿 ZIP을 풀고 교체 ZIP에서 DLL만 적용한 뒤 원본 실행기로 타이틀→맵→메뉴→F12 타이틀 복귀→정상 종료를 두 엔진 모두 확인했습니다. XP 29개/VXA 29개 프로젝트 입력 파일의 해시가 DLL 교체 전후 같고 원본 RGSS DLL은 없었습니다. 창 캡처를 직접 검토했습니다. 초기 GetDC(window)의 색상 집합 비교로 메뉴 전환을 확인하지 못한 로그는 남겼고, 최종 검사는 전경 포커스/순서 있는 실제 화면 픽셀/창 캡처로 확인했습니다. 런타임 코드는 이 검사 중 변경하지 않았습니다.
 
 ## XP·VXA 공용 표시 객체·문자 경로 (2026-10-25)
 
@@ -372,11 +433,3 @@ GPU 개선율이나 모든 게임의 성능 향상을 주장하지 않습니다.
 기존 보조 DLL 구현·시작 패치·이벤트 인덱스 구현은 제외했습니다.
 자체 엔진·빌드/변환/검증 도구·테스트·문서·라이선스만 공개 대상으로 점검합니다.
 build와 비공개 형식은 .gitignore로 제외합니다. GitHub 저장소 생성·remote 등록·업로드·push는 수행하지 않습니다.
-
-
-새 폴더에 alpha.14의 전체 템플릿 ZIP을 풀고 교체 ZIP에서 DLL만 적용한 뒤 원본 실행기로 타이틀→맵→메뉴→F12 타이틀 복귀→정상 종료를 두 엔진 모두 확인했습니다. XP 29개/VXA 29개 프로젝트 입력 파일의 해시가 DLL 교체 전후 같고 원본 RGSS DLL은 없었습니다. 창 캡처를 직접 검토했습니다. 초기 GetDC(window)의 색상 집합 비교로 메뉴 전환을 확인하지 못한 로그는 남겼고, 최종 검사는 전경 포커스/순서 있는 실제 화면 픽셀/창 캡처로 확인했습니다. 런타임 코드는 이 검사 중 변경하지 않았습니다.
-
-
-새 폴더에 alpha.14 전체 템플릿 ZIP을 압축 해제하고 이번 교체 ZIP의 DLL만 적용했습니다. 두 엔진에서 원본 RGSS DLL 없이 타이틀→맵→메뉴→F12 타이틀 복귀→정상 종료를 확인했습니다. 엔진별 프로젝트 입력 29개의 해시는 DLL 교체 전후 같았습니다. 타이틀/맵/메뉴/리셋 캡처 8장을 직접 검토했습니다. 캡처의 색상 표현은 이전 검증본과 같았으며 원본 RGSS와의 색상 일치 인증은 아닙니다. 원본/개인 파일 178개 해시를 전달 직전에도 다시 확인했습니다.
-
-교체 ZIP 두 개의 DLL은 성능/회귀 검사에 사용한 해시와 정확히 같습니다. 모든 ZIP CRC와 소스 해시 목록을 검증했습니다. 진단 ZIP에는 전후 해시, 세 성능 보고서, 픽셀/배치/사용자 훅 결과, LRU/업로드 검사 결과, 압축 해제 실행 결과와 중간 실패 보고서 5개를 포함합니다. 원본 RGSS DLL·프로젝트 데이터·개인 저장·로그·프로필은 포함하지 않습니다. 최종 런타임/게임 및 MMO 스크립트·서버·프로토콜은 측정 이후 변경하지 않았고 원격 게시도 하지 않았습니다.

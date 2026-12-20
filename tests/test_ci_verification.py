@@ -18,7 +18,7 @@ class CIVerificationTests(unittest.TestCase):
   gate.write_text('{"passed":true}',encoding='utf-8')
   self.gate=gate
 
- def run_checks(self,codes):
+ def run_checks(self,codes,**options):
   results=iter(codes)
   def run(command,**kwargs):
    code=next(results)
@@ -31,7 +31,7 @@ class CIVerificationTests(unittest.TestCase):
     folder=self.output/'network';folder.mkdir();(folder/'summary.json').write_text('{"passed":true,"trusted_tls_test":true}')
    return SimpleNamespace(returncode=code)
   with patch.object(verify_ci,'ROOT',self.root),patch.object(verify_ci,'inspect',return_value={'sha256':'abc'}),patch.object(verify_ci.subprocess,'check_output',return_value='commit\n'),patch.object(verify_ci.subprocess,'run',side_effect=run):
-   return verify_ci.verify(self.output)
+   return verify_ci.verify(self.output,**options)
 
  def test_success_records_scope_and_binary_identity(self):
   report=self.run_checks([0,0,0,0,0])
@@ -40,6 +40,19 @@ class CIVerificationTests(unittest.TestCase):
   self.assertIn('no full gameplay',report['scope'])
   self.assertEqual(len(report['steps']),5)
   self.assertTrue(report['network_validation']['trusted_tls_test'])
+
+ def test_unit_only_report_names_its_smaller_scope(self):
+  report=self.run_checks([0],unit_only=True)
+  self.assertTrue(report['passed']);self.assertEqual([s['name'] for s in report['steps']],['unit'])
+  self.assertIn('Unit tests only',report['scope']);self.assertNotIn('network_validation',report)
+
+ def test_only_reviewed_skips_are_accepted(self):
+  allowed=verify_ci.ALLOWED_SKIPS[0]
+  log=f"test_a (x.Y.test_a) ... skipped '{allowed}'\ntest_b (x.Y.test_b) ... ok\n\nOK (skipped=1)\n"
+  self.assertEqual(verify_ci.check_skips(log),[allowed])
+  self.assertEqual(verify_ci.check_skips('OK\n'),[])
+  with self.assertRaisesRegex(RuntimeError,'not built'):verify_ci.check_skips(log.replace(allowed,'lunetile CLI not built'))
+  with self.assertRaisesRegex(RuntimeError,'2 tests skipped'):verify_ci.check_skips(log.replace('skipped=1','skipped=2'))
 
  def test_failed_check_never_produces_passed_report(self):
   with self.assertRaises(RuntimeError):self.run_checks([1])

@@ -2,6 +2,7 @@
 #include <windows.h>
 #include <d3d11.h>
 #include <ruby.h>
+#include <string>
 
 struct Canvas {
     int width, height;
@@ -32,3 +33,7 @@ void input_message(UINT message, WPARAM keycode, LPARAM flags);
 bool input_pretranslate(const MSG& message);
 
 int graphics_time_scale();
+// One line about the configured screen and timing for the startup log.
+std::string graphics_summary();
+// Appends a line to rgssxp.log; safe from any thread.
+void runtime_log(const std::string& text);

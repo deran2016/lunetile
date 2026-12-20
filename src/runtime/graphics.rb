@@ -12,7 +12,13 @@ class Font
     @bold, @italic, @color = self.class.default_bold, self.class.default_italic, self.class.default_color.clone
   end
   def name=(value)
-    @name = RGSSXP.text(value).dup
+    return @name = RGSSXP.text(value).dup unless value.is_a?(Array)
+    @name = value.map { |name| RGSSXP.text(name).dup }
+    @face = @name.find { |name| Font.exist?(name) } || @name.first || 'Arial'
+  end
+  # The installed font that draws a list of names.
+  def __face
+    @name.is_a?(Array) ? @face : @name
   end
   def size=(value)
     value = value.to_int
@@ -293,8 +299,8 @@ class Window < RGSSXP::DisplayObject
   def height; @__height; end
   def back_opacity; @__back_opacity; end
   def contents_opacity; @__contents_opacity; end
-  def initialize
-    super(nil)
+  def initialize(viewport = nil)
+    super(viewport)
     @__width = @__height = 0
     @__windowskin = @__contents = nil
     @__stretch = @__active = true
@@ -324,7 +330,8 @@ class Window < RGSSXP::DisplayObject
   end
   def emit(commands)
     return if @__width <= 0 || @__height <= 0
-    x, y, w, h = @__x, @__y, @__width, @__height
+    dx, dy = screen_offset
+    x, y, w, h = @__x + dx, @__y + dy, @__width, @__height
     if @__windowskin && !@__windowskin.disposed?
       if @__stretch
         skin_quad(commands, 0, 0, 128, 128, x+2, y+2, w-4, h-4, @__opacity*@__back_opacity/255)

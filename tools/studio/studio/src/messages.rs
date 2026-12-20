@@ -26,7 +26,9 @@ pub fn friendly(error: &Error, lang: Lang) -> &'static str {
         ("custom scripts must stay above Main", "직접 넣은 스크립트가 Main 아래에 있어요. RPG Maker XP 스크립트 편집기에서 Main 위로 옮겨 주세요.", "A script you added sits below Main. Move it above Main in the RPG Maker XP script editor."),
         ("unreviewed source", "기본 스크립트가 바뀌어 있어요. 바꾼 내용은 Main 위의 새 스크립트로 옮겨 주세요.", "A built-in script was edited. Move your changes into a new script above Main."),
         ("RPGXP.exe is running", "RPG Maker XP가 켜져 있어요. RPG Maker XP를 닫고 다시 눌러 주세요.", "RPG Maker XP is open. Close RPG Maker XP and press the button again."),
-        ("non-ASCII text requires explicit", "Game.ini 글자를 읽을 수 없어요.", "Game.ini text could not be read."),
+        ("Cannot write to", "이 위치에는 새 폴더를 만들 수 없어요. 게임 폴더를 바탕화면이나 문서 폴더로 복사한 뒤 다시 해 주세요.", "A new folder cannot be created here. Copy the game folder to your desktop or documents and try again."),
+        ("Cannot replace Lunetile.dll", "Lunetile.dll을 바꾸지 못했어요. 게임을 끄고 다시 눌러 주세요.", "Lunetile.dll could not be replaced. Close the game and press the button again."),
+        ("Game.ini: non-ASCII text requires explicit", "Game.ini 글자를 읽을 수 없어요.", "Game.ini text could not be read."),
         ("runtime binary missing", "이 도구에 Lunetile 실행 파일이 들어 있지 않아요. 도구를 다시 내려받아 주세요.", "This tool is missing the Lunetile runtime. Download the tool again."),
     ];
     for (needle, ko, en) in special {
@@ -44,6 +46,8 @@ pub fn friendly(error: &Error, lang: Lang) -> &'static str {
         Code::EditorRunning => lang.pick("RPG Maker XP가 켜져 있어요. RPG Maker XP를 닫고 다시 눌러 주세요.", "RPG Maker XP is open. Close it and press the button again."),
         Code::SyncConflict => lang.pick("스크립트가 양쪽에서 모두 바뀌었어요. 어느 쪽을 남길지 정해야 해요.", "The scripts changed on both sides. Decide which side to keep."),
         Code::Unreviewed => lang.pick("이 게임의 스크립트 중 아직 바꿀 수 없는 부분이 있어요.", "Some of this game's scripts cannot be converted yet."),
+        Code::EventScripts => lang.pick("이벤트 안에 '스크립트' 명령이 있어요. 아직 자동으로 바꿀 수 없어요. 아래 위치의 명령을 RPG Maker XP에서 지우거나 다른 명령으로 바꿔 주세요.", "Events contain Script commands, which cannot be converted yet. Remove or replace the commands listed below in RPG Maker XP."),
+        Code::Internal => lang.pick("도구 안에서 예상하지 못한 문제가 생겼어요. 원래 게임은 그대로예요.", "Something unexpected went wrong inside the tool. The original game is unchanged."),
         Code::Helper => lang.pick("검사 도우미가 제대로 실행되지 않았어요. 도구를 다시 내려받아 주세요.", "The checking helper did not run correctly. Download the tool again."),
         Code::Runtime => lang.pick("게임 실행 파일이나 Lunetile.dll이 확인된 것과 달라요.", "The game launcher or Lunetile.dll does not match the verified files."),
         Code::Links => lang.pick("게임 폴더 안에 바로가기 폴더(링크)가 있어요. 링크를 실제 폴더로 바꾼 뒤 다시 해 주세요.", "The game folder contains links. Replace them with real folders and try again."),

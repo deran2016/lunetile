@@ -4,6 +4,7 @@ from pathlib import Path
 
 WORKFLOW='.github/workflows/release.yml'
 REQUIRED={'lunetile-release-assets','build-diagnostics'}
+ASSETS=set(json.loads((Path(__file__).parent/'release_assets.json').read_text(encoding='utf-8')))
 
 def verified_run(run,sha,repo):
  return all([run.get('head_sha')==sha,run.get('head_branch')=='main',run.get('event')=='push',
@@ -17,8 +18,7 @@ def verify_archive(data,sha):
   if proof.get('schema')!=1 or proof.get('source_commit')!=sha or proof.get('passed') is not True or proof.get('workflow')!=WORKFLOW:raise ValueError('Artifact provenance mismatch')
   lines=z.read('SHA256SUMS.txt').decode('ascii').splitlines()
   sums={line.split('  ',1)[1]:line.split('  ',1)[0] for line in lines if line}
-  expected={'Lunetile-Tools.exe','lunetile-template-xp-windows-x86.zip','lunetile-template-xp-diagnostics.zip','lunetile-template-vxa-windows-x86.zip','lunetile-template-vxa-diagnostics.zip','lunetile-vxa-editor-fix.zip','lunetile-vxa-speed-fix.zip','lunetile-xp-speed-fix.zip','lunetile-xp-editor-fix.zip'}
-  if set(sums)!=expected or sums!=proof.get('assets'):raise ValueError('Required artifact files missing')
+  if set(sums)!=ASSETS or sums!=proof.get('assets'):raise ValueError('Required artifact files missing')
   for name,h in sums.items():
    content=z.read(name)
    if hashlib.sha256(content).hexdigest()!=h:raise ValueError('Artifact asset hash mismatch')

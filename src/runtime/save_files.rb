@@ -10,6 +10,10 @@ module Lunetile
       directory = File.dirname(path)
       Dir.mkdir('Saves') unless Dir.exist?('Saves')
       Dir.mkdir(directory) unless Dir.exist?(directory)
+      replace_bytes(path, bytes)
+    end
+    # The previous file stays intact until the new bytes are complete on disk.
+    def self.replace_bytes(path, bytes)
       temporary = path + ".tmp-#{Process.pid}-#{Process.clock_gettime(Process::CLOCK_MONOTONIC, :nanosecond)}"
       created = false
       begin

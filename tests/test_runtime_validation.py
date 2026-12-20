@@ -1,4 +1,4 @@
-import io,json,sys,tempfile,unittest,zipfile,hashlib
+import io,json,subprocess,sys,tempfile,unittest,zipfile,hashlib
 from pathlib import Path
 from unittest.mock import patch
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'scripts'))
@@ -29,6 +29,19 @@ class ValidationPolicyTests(unittest.TestCase):
   self.assertEqual(v.selection(['src/runtime/renderer.cpp'])['engines'],['vxa','xp'])
   self.assertEqual(v.selection(['new/unknown.file'])['engines'],['vxa','xp'])
   self.assertEqual(v.selection(['docs/BROWSER.md'])['engines'],[])
+ def test_changed_paths_compare_with_the_last_release_tag(self):
+  def git(*args):subprocess.run(['git','-c','user.name=t','-c','user.email=t@example.invalid','-c','commit.gpgsign=false',*args],cwd=self.root,check=True,capture_output=True)
+  git('init');git('add','src');git('commit','-m','one')
+  self.assertEqual(v.changed_paths(self.root),['*'])
+  git('tag','v1');(self.root/'src/runtime/sample.cpp').write_text('two');git('commit','-am','two')
+  (self.root/'new.txt').write_text('x')
+  changed=v.changed_paths(self.root)
+  self.assertIn('src/runtime/sample.cpp',changed);self.assertIn('new.txt',changed)
+ def test_release_requires_vxa_media_checks_and_quick_does_not(self):
+  selected=dict(engines=['vxa','xp'],groups=[]);media={'vxa.media','vxa.movie-lifecycle'}
+  self.assertTrue(media<=set(v.expected_cases(dict(selection=selected,mode='release'))))
+  self.assertFalse(media&set(v.expected_cases(dict(selection=selected,mode='quick'))))
+  self.assertFalse(media&set(v.expected_cases(dict(selection=dict(selected,engines=['xp']),mode='release'))))
  def test_cache_checks_every_identity_dimension_and_evidence(self):
   cache=v.Receipts(self.root/'cache');folder=self.root/'case';folder.mkdir();proof=folder/'proof.json';proof.write_text('ok')
   context={n:n for n in ['dll','test','helper','launcher','data','config','environment']}
@@ -118,8 +131,7 @@ class CIReuseTests(unittest.TestCase):
  def archive(self,sha='commit',corrupt=False):
   inner=io.BytesIO()
   with zipfile.ZipFile(inner,'w') as z:z.writestr('owned.txt','fixture')
-  names={'lunetile-template-'+e+'-'+s+'.zip' for e in ['xp','vxa'] for s in ['windows-x86','diagnostics']}
-  names.update(['lunetile-vxa-editor-fix.zip','lunetile-vxa-speed-fix.zip','lunetile-xp-speed-fix.zip','lunetile-xp-editor-fix.zip','Lunetile-Tools.exe'])
+  names=reuse_ci.ASSETS
   sums={n:hashlib.sha256(inner.getvalue()).hexdigest() for n in names}
   out=io.BytesIO()
   with zipfile.ZipFile(out,'w') as z:

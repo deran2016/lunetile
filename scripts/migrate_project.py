@@ -1,5 +1,5 @@
 """Copy a reviewed stock XP project to the independent Ruby 4 runtime; never overwrite."""
-import argparse,configparser,hashlib,json,os,shutil,subprocess,tempfile
+import argparse,configparser,hashlib,json,os,re,shutil,subprocess,tempfile
 from pathlib import Path
 from rxdata import read,write,Reader
 from inspect_runtime import inspect
@@ -106,9 +106,11 @@ def transform(entries,widescreen=False,high_refresh=False,custom_scripts=False):
   mapping.append({'index':index,'id':entry.id,'name':name,'encoding_before':'UTF-8','encoding_after':'UTF-8','source_sha256_before':sha(source),'source_sha256_after':sha(converted),'compressed_sha256_before':sha(entry.compressed),'changes':edits})
  return replacements,mapping
 
-CHECKER='''load ARGV.shift
+CHECKER=r'''load ARGV.shift
+# A folder stands for every .rb file in it: hundreds of paths do not fit on a Windows command line.
+paths = ARGV.flat_map { |path| File.directory?(path) ? Dir.children(path).grep(/\.rb\z/).sort.map { |name| File.join(path, name) } : [path] }
 repaired = []
-ARGV.each do |path|
+paths.each do |path|
   source = File.binread(path).force_encoding(Encoding::UTF_8)
   next unless (error = RGSSXP::LegacySyntax.compile(source, path))
   result = RGSSXP::LegacySyntax.repair(source, path, error)
@@ -116,7 +118,7 @@ ARGV.each do |path|
   repaired << "#{File.basename(path)}: runtime repairs Ruby 1.8 call syntax on lines #{result[1].map { |edit| edit[:line] }.join(', ')}"
 end
 puts repaired
-puts "#{ARGV.size} scripts compile"
+puts "#{paths.size} scripts compile"
 '''
 
 def check_ruby(ruby):
@@ -129,7 +131,7 @@ def syntax_check(entries,replacements,ruby,directory):
  source_dir=directory/'migration/sources';source_dir.mkdir(parents=True)
  for index,entry in enumerate(entries):
   (source_dir/f'{index:03d}.rb').write_bytes(replacements.get(index,entry.source()))
- result=subprocess.run([str(ruby),'--disable-gems','-e',CHECKER,str(ROOT/'src/runtime/script_compat.rb'),*[str(path) for path in sorted(source_dir.glob('*.rb'))]],capture_output=True,text=True,encoding='utf-8',errors='replace')
+ result=subprocess.run([str(ruby),'--disable-gems','-e',CHECKER,str(ROOT/'src/runtime/script_compat.rb'),str(source_dir)],capture_output=True,text=True,encoding='utf-8',errors='replace')
  (directory/'migration/syntax-check.txt').write_text(result.stdout+result.stderr,encoding='utf-8')
  if result.returncode:raise MigrationError('Ruby 4 syntax check failed: '+result.stderr)
 
@@ -142,11 +144,16 @@ def rpg_declarations():
   declarations.append(name+'.class_eval { attr_accessor '+','.join(':'+field for field in schema[name])+' }')
  return '\n'.join(declarations)+'\n'
 
+def script_archive(name):
+ """Data/Scripts.rxdata and script backups such as Scripts_backup.rxdata hold no game data."""
+ return re.fullmatch(r'scripts.*\.rxdata',name,re.I|re.S) is not None
+
 def inspect_data(source,archive,ruby,staging,project,data_encoding):
  inspection=staging/'inspection';inspection.mkdir()
  if archive:
-  files=[(name.rsplit(b'/',1)[-1].decode('utf-8'),archive.read(name)) for name in archive.entries if name.startswith(b'data/') and name.endswith(b'.rxdata') and name!=b'data/scripts.rxdata']
- else:files=[(path.name,path.read_bytes()) for path in (source/'Data').glob('*.rxdata') if path.name!='Scripts.rxdata']
+  files=[(name.rsplit(b'/',1)[-1].decode('utf-8'),archive.read(name)) for name in archive.entries if name.startswith(b'data/') and name.endswith(b'.rxdata')]
+ else:files=[(path.name,path.read_bytes()) for path in (source/'Data').glob('*.rxdata')]
+ files=[(name,raw) for name,raw in files if not script_archive(name)]
  for name,raw in files:(inspection/name).write_bytes(raw)
  checker=staging/'check-data.rb'
  setup="module RGSSXP; DATA_ENCODING = ARGV[1]=='ASCII' ? 'UTF-8' : ARGV[1]; end\n"

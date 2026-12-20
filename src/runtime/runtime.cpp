@@ -3,6 +3,7 @@
 #include <cstdio>
 #include <cstdint>
 #include <filesystem>
+#include <mutex>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -33,13 +34,56 @@ std::vector<std::wstring> rtp_paths;
 std::string data_encoding = "UTF-8";
 std::vector<std::wstring> private_fonts;
 
+std::mutex log_mutex;
+std::wstring log_path;
+size_t log_written = 0;
+constexpr size_t log_limit = 8 * 1024 * 1024;
+std::string failure_text;
+HWND game_window = nullptr;
+
+// The game folder is the current directory at startup; scripts may change it later.
+void open_log() {
+    wchar_t path[32768]{};
+    GetFullPathNameW(L"rgssxp.log", 32768, path, nullptr);
+    log_path = path;
+    WIN32_FILE_ATTRIBUTE_DATA info{};
+    if (GetFileAttributesExW(path, GetFileExInfoStandard, &info) && (info.nFileSizeHigh || info.nFileSizeLow > log_limit))
+        MoveFileExW(path, (log_path.substr(0, log_path.size() - 4) + L".previous.log").c_str(), MOVEFILE_REPLACE_EXISTING);
+}
 void log_line(const std::string& text) {
+    std::lock_guard<std::mutex> lock(log_mutex);
+    if (log_path.empty()) open_log();
+    if (log_written > log_limit) return;
     FILE* stream = nullptr;
-    if (fopen_s(&stream, "rgssxp.log", "ab") == 0 && stream) {
+    if (_wfopen_s(&stream, log_path.c_str(), L"ab") == 0 && stream) {
         fwrite(text.data(), 1, text.size(), stream);
         fwrite("\n", 1, 1, stream);
+        log_written += text.size() + 1;
+        if (log_written > log_limit) fputs("Log limit reached; later messages of this run are dropped\n", stream);
         fclose(stream);
     }
+}
+std::wstring message_text(const std::string& text) {
+    int size = MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), nullptr, 0);
+    std::wstring result(size, L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), result.data(), size);
+    for (auto& unit : result) if (!unit) unit = L' ';
+    if (result.size() > 4000) result = result.substr(0, 4000) + L"...";
+    return result;
+}
+// Automated runs set LUNETILE_TEST_BACKGROUND: nobody is there to close a dialog.
+void show_dialog(const std::wstring& text, UINT icon) {
+    wchar_t background[2]{};
+    if (GetEnvironmentVariableW(L"LUNETILE_TEST_BACKGROUND", background, 2) == 1 && background[0] == L'1') return;
+    wchar_t title[256]{};
+    HWND parent = game_window && IsWindow(game_window) ? game_window : nullptr;
+    if (!parent || !GetWindowTextW(parent, title, 256)) wcscpy_s(title, L"Lunetile");
+    MessageBoxW(parent, text.c_str(), title, MB_OK | MB_SETFOREGROUND | icon);
+}
+void show_failure() {
+    if (failure_text.empty()) return;
+    show_dialog(message_text(failure_text) + L"\n\n" + log_path, MB_ICONERROR);
+    failure_text.clear();
 }
 std::wstring wide(const char* bytes, UINT codepage) {
     if (!bytes || !*bytes) return {};
@@ -57,12 +101,16 @@ std::string utf8(const std::wstring& text) {
     return result;
 }
 VALUE error_string(VALUE error) { return rb_funcall(error, rb_intern("full_message"), 0); }
+VALUE error_summary(VALUE error) { return rb_funcall(rb_const_get(rb_cObject, rb_intern("RGSSXP")), rb_intern("error_text"), 1, error); }
 bool ruby_failed(int status) {
     if (!status) return false;
     int formatting = 0;
     VALUE message = rb_protect(error_string, rb_errinfo(), &formatting);
     if (!formatting && RB_TYPE_P(message, T_STRING)) log_line(std::string(RSTRING_PTR(message), RSTRING_LEN(message)));
     else log_line("Ruby exception; full_message could not be formatted");
+    int summarizing = 0;
+    VALUE summary = rb_protect(error_summary, rb_errinfo(), &summarizing);
+    failure_text = !summarizing && RB_TYPE_P(summary, T_STRING) ? std::string(RSTRING_PTR(summary), RSTRING_LEN(summary)) : "The game stopped because of a script error.";
     rb_set_errinfo(Qnil);
     failed = true;
     return true;
@@ -71,6 +119,36 @@ VALUE log_text(VALUE, VALUE text) {
     StringValue(text);
     log_line(std::string(RSTRING_PTR(text), RSTRING_LEN(text)));
     return Qnil;
+}
+VALUE script_dialog(VALUE, VALUE text) {
+    StringValue(text);
+    {
+        std::string message(RSTRING_PTR(text), RSTRING_LEN(text));
+        log_line("Dialog: " + message);
+        show_dialog(message_text(message), 0);
+    }
+    RB_GC_GUARD(text);
+    return Qnil;
+}
+// Facts needed to read a bug report. Folder names stay out of the log because players share it.
+void log_environment() {
+    OSVERSIONINFOW version{sizeof(version)};
+    using Query = LONG(WINAPI*)(OSVERSIONINFOW*);
+    auto query = reinterpret_cast<Query>(GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "RtlGetVersion"));
+    if (query) query(&version);
+    HMODULE module = nullptr;
+    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, reinterpret_cast<LPCWSTR>(&log_environment), &module);
+    auto* base = reinterpret_cast<const unsigned char*>(module);
+    auto* headers = reinterpret_cast<const IMAGE_NT_HEADERS*>(base + reinterpret_cast<const IMAGE_DOS_HEADER*>(base)->e_lfanew);
+    char text[160];
+    sprintf_s(text, "Lunetile for %s, build %08lx; Windows %lu.%lu.%lu; ",
+#ifdef RGSS_VXA
+        "VX Ace",
+#else
+        "XP",
+#endif
+        headers->FileHeader.TimeDateStamp, version.dwMajorVersion, version.dwMinorVersion, version.dwBuildNumber);
+    log_line(text + graphics_summary() + "; project text " + data_encoding);
 }
 VALUE inflate_source(VALUE, VALUE input) {
     StringValue(input);
@@ -140,6 +218,12 @@ VALUE evaluate_bootstrap(VALUE) {
     bitmap_capture_text_methods();
 #endif
     rb_funcall(rb_const_get(rb_cObject,rb_intern("RGSSXP")),rb_intern("__capture_display_methods"),0);
+#ifdef RGSS_VXA
+    const VALUE rgss1=Qfalse;
+#else
+    const VALUE rgss1=Qtrue;
+#endif
+    rb_funcall(rb_const_get(rb_cObject,rb_intern("RGSSXP")),rb_intern("restore_legacy_names"),1,rgss1);
 #ifdef RGSS_VXA
     bitmap_capture_text_methods();
 #endif
@@ -222,6 +306,8 @@ int finish_ruby(int result) {
     return status;
 }
 }
+
+void runtime_log(const std::string& text) { log_line(text); }
 
 #ifdef RGSS_VXA
 extern "C" int __cdecl RGSSSetupRTP(const wchar_t* ini, wchar_t* error, int capacity) {
@@ -326,6 +412,7 @@ extern "C" void __cdecl RGSSInitialize(HMODULE) {
     rb_define_singleton_method(module, "inflate", RUBY_METHOD_FUNC(inflate_source), 1);
     rb_define_singleton_method(module, "decode_archive", RUBY_METHOD_FUNC(decode_archive), 2);
     rb_define_singleton_method(module, "log", RUBY_METHOD_FUNC(log_text), 1);
+    rb_define_singleton_method(module, "__dialog", RUBY_METHOD_FUNC(script_dialog), 1);
     VALUE rtp = rb_ary_new();
     for (const auto& path : rtp_paths) {
         std::string bytes = utf8(path);
@@ -349,10 +436,16 @@ extern "C" int __cdecl RGSSGameMain(HWND window, const wchar_t* scripts, const w
 extern "C" int __cdecl RGSSGameMain(HWND window, const char* scripts, const char* archive) {
 #endif
     if (GetCurrentThreadId() != owner) return 1;
-    if (!initialized || failed) return finish_ruby(1);
+    game_window = window;
+    if (!initialized || failed) {
+        if (failure_text.empty()) failure_text = "Lunetile could not start.";
+        show_failure();
+        return finish_ruby(1);
+    }
     int result = 1;
     try {
         graphics_attach(window);
+        log_environment();
 #ifdef RGSS_VXA
         movie_attach(window);
 #endif
@@ -381,7 +474,8 @@ extern "C" int __cdecl RGSSGameMain(HWND window, const char* scripts, const char
             }else result=ruby_failed(status)?1:0;
             break;
         }
-    } catch (const std::exception& e) { log_line(e.what()); }
+    } catch (const std::exception& e) { log_line(e.what()); failure_text = std::string("Lunetile could not start.\n\n") + e.what(); }
+    show_failure();
     // This launcher calls RGSSFinalize only from its native exception handler.
     return finish_ruby(result);
 }

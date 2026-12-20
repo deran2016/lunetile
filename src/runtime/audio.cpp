@@ -8,6 +8,7 @@
 #include <mfapi.h>
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
@@ -23,6 +24,7 @@
 #include <vector>
 #include <ruby.h>
 #include "audio.h"
+#include "graphics.h"
 #include "windows_midi_path.h"
 
 namespace {
@@ -187,6 +189,12 @@ struct Voice {
     }
 };
 struct Snapshot {unsigned kind=0,queued=0,channels=0,rate=0,output_frequency=0;uint64_t samples=0,duration=0;float volume=0,pitch=0,linear_gain=-1;bool midi=false,paused=false,fading=false;std::string decoder;};
+struct DeviceEvents:IXAudio2EngineCallback {
+    std::atomic<bool> lost{false};
+    void STDMETHODCALLTYPE OnProcessingPassStart()override{}
+    void STDMETHODCALLTYPE OnProcessingPassEnd()override{}
+    void STDMETHODCALLTYPE OnCriticalError(HRESULT)override{lost=true;}
+};
 class AudioWorker {
     std::mutex mutex;
     std::condition_variable ready;
@@ -198,14 +206,28 @@ class AudioWorker {
     std::array<std::unique_ptr<Voice>,3> channels;
     std::array<std::shared_ptr<MidiOutput>,3> midi_outputs;
     std::vector<std::unique_ptr<Voice>> effects;
-    std::string asynchronous_error;
+    DeviceEvents events;
+    bool simulated_loss=false,silent=false;
+    Clock::time_point retry{};
     HRESULT com=E_FAIL,mf=E_FAIL;
     void finish(std::unique_ptr<Voice>& voice){
         if(voice&&voice->midi){voice->midi->gain(0);voice->midi->release();voice->midi->gain(1);}
         voice.reset();
     }
-    void initialize(){if(master)return;checked(com,"Audio COM initialization");checked(XAudio2Create(&engine,0,XAUDIO2_DEFAULT_PROCESSOR),"XAudio2 initialization");HRESULT result=engine->CreateMasteringVoice(&master);if(FAILED(result)){engine->Release();engine=nullptr;checked(result,"XAudio2 output device");}}
+    void initialize(){if(master)return;checked(com,"Audio COM initialization");checked(XAudio2Create(&engine,0,XAUDIO2_DEFAULT_PROCESSOR),"XAudio2 initialization");HRESULT result=engine->CreateMasteringVoice(&master);if(FAILED(result)){engine->Release();engine=nullptr;checked(result,"XAudio2 output device");}checked(engine->RegisterForCallbacks(&events),"XAudio2 device events");}
+    // A missing or lost output device must not stop the game: drop the voices and start over at a later playback.
+    void silence(const std::string& reason){
+        for(auto& voice:channels)voice.reset();
+        effects.clear();
+        for(auto& output:midi_outputs)output.reset();
+        if(master){master->DestroyVoice();master=nullptr;}
+        if(engine){engine->Release();engine=nullptr;}
+        events.lost=false;retry=Clock::now()+std::chrono::milliseconds(250);
+        if(!silent){silent=true;runtime_log("Audio output unavailable, continuing without sound: "+reason);}
+    }
+    void advance(){try{step();}catch(const std::exception& e){silence(e.what());}}
     void step(){
+        if(events.lost)throw std::runtime_error("XAudio2 output device was lost");
         auto now=Clock::now();
         for(auto& voice:channels)if(voice){voice->update(now);if(voice->ended)finish(voice);}
         if(channels[0])channels[0]->pause(channels[2]!=nullptr,now);
@@ -216,11 +238,10 @@ class AudioWorker {
         for(;;){std::function<void()> job;
             {std::unique_lock<std::mutex> lock(mutex);ready.wait_for(lock,std::chrono::milliseconds(5),[&]{return closing||!jobs.empty();});if(closing&&jobs.empty())break;if(!jobs.empty()){job=std::move(jobs.front());jobs.pop_front();}}
             if(job)job();
-            try{step();}catch(const std::exception& e){asynchronous_error=e.what();for(auto& voice:channels)voice.reset();effects.clear();for(auto& output:midi_outputs)output.reset();}
+            advance();
         }
         for(auto& voice:channels)voice.reset();effects.clear();for(auto& output:midi_outputs)output.reset();if(master)master->DestroyVoice();if(engine)engine->Release();if(SUCCEEDED(mf))MFShutdown();if(SUCCEEDED(com))CoUninitialize();
     }
-    void prior_error(){if(!asynchronous_error.empty()){auto message=std::move(asynchronous_error);asynchronous_error.clear();throw std::runtime_error(message);}}
 public:
     AudioWorker(){thread=std::thread([this]{loop();});}
     ~AudioWorker(){{std::lock_guard<std::mutex> lock(mutex);closing=true;}ready.notify_one();thread.join();}
@@ -229,11 +250,19 @@ public:
         {std::lock_guard<std::mutex> lock(mutex);jobs.emplace_back([task]{(*task)();});}ready.notify_one();return future.get();
     }
     void play(unsigned kind,std::string key,std::vector<unsigned char> bytes,int volume,int pitch,int64_t position_ms=-1){
-        prior_error();step();auto now=Clock::now();
+        advance();auto now=Clock::now();
         if(position_ms<=0&&kind<2&&channels[kind]&&channels[kind]->key==key&&channels[kind]->pitch==pitch/100.0f&&!channels[kind]->fading){auto& voice=*channels[kind];voice.gain(volume/100.0f);return;}
-        if(kind==3&&effects.size()>=64)throw std::runtime_error("SE exceeds the 64 simultaneous voice limit");
+        // More overlapping sound effects than anyone can tell apart; the newest one is skipped.
+        if(kind==3&&effects.size()>=64)return;
         auto voice=std::make_unique<Voice>();voice->data=decode_audio(bytes);voice->key=std::move(key);voice->loop=kind<2;voice->pitch=pitch/100.0f;voice->began=now;
         size_t total=voice->data.pcm.size();for(auto& active:channels)if(active)total+=active->data.pcm.size();for(auto& active:effects)total+=active->data.pcm.size();if(total>256*1024*1024)throw std::runtime_error("Active decoded audio exceeds 256 MiB");
+        if(now<retry)return;
+        try{start(kind,std::move(voice),volume,position_ms);}catch(const std::exception& e){silence(e.what());return;}
+        if(silent){silent=false;runtime_log("Audio output restored");}
+    }
+    void simulate_loss(bool value){simulated_loss=value;if(value)silence("simulated device loss");}
+    void start(unsigned kind,std::unique_ptr<Voice> voice,int volume,int64_t position_ms){
+        if(simulated_loss)throw std::runtime_error("simulated device loss");
         if(voice->data.is_midi){
             checked(com,"MIDI COM initialization");
             if(kind<3){auto& output=midi_outputs[kind];if(!output)output=std::make_shared<MidiOutput>(voice->pitch);else output->pitch(voice->pitch);finish(channels[kind]);voice->midi=output;}
@@ -267,7 +296,7 @@ public:
         voice->began=Clock::now();if(kind==3)effects.push_back(std::move(voice));else{finish(channels[kind]);channels[kind]=std::move(voice);if(kind==2&&channels[0])channels[0]->pause(true,Clock::now());}
     }
     int64_t position(unsigned kind){
-        prior_error();step();auto& voice=channels[kind];if(!voice)return 0;
+        advance();auto& voice=channels[kind];if(!voice)return 0;
         if(voice->pcm){
             XAUDIO2_VOICE_STATE state{};voice->pcm->GetState(&state);
             uint64_t sample=voice->start_sample+state.SamplesPlayed;
@@ -281,9 +310,12 @@ public:
         if(voice->loop&&voice->data.duration_us)time=std::fmod(time,static_cast<double>(voice->data.duration_us));
         return static_cast<int64_t>(time/1000);
     }
-    void stop(unsigned kind){prior_error();if(kind==3){for(auto it=effects.begin();it!=effects.end();){finish(*it);it=effects.erase(it);}}else finish(channels[kind]);step();}
-    void fade(unsigned kind,int milliseconds){prior_error();step();if(!milliseconds){stop(kind);return;}if(channels[kind]){auto& voice=*channels[kind];voice.fading=true;voice.fade_start=voice.volume;voice.fade_began=Clock::now();voice.fade_end=voice.fade_began+std::chrono::milliseconds(milliseconds);}}
-    std::vector<Snapshot> snapshot(){prior_error();step();std::vector<Snapshot> result;
+    void stop(unsigned kind){
+        try{if(kind==3){for(auto it=effects.begin();it!=effects.end();){finish(*it);it=effects.erase(it);}}else finish(channels[kind]);}catch(const std::exception& e){silence(e.what());}
+        advance();
+    }
+    void fade(unsigned kind,int milliseconds){advance();if(!milliseconds){stop(kind);return;}if(channels[kind]){auto& voice=*channels[kind];voice.fading=true;voice.fade_start=voice.volume;voice.fade_began=Clock::now();voice.fade_end=voice.fade_began+std::chrono::milliseconds(milliseconds);}}
+    std::vector<Snapshot> snapshot(){advance();std::vector<Snapshot> result;
         auto add=[&](Voice& voice,unsigned kind){Snapshot item;item.kind=kind;item.midi=voice.data.is_midi;item.paused=voice.paused;item.fading=voice.fading;item.volume=voice.volume;item.pitch=voice.pitch;item.duration=voice.data.duration_us;item.decoder=voice.data.decoder;item.channels=voice.data.format.nChannels;item.rate=voice.data.format.nSamplesPerSec;if(voice.pcm){XAUDIO2_VOICE_STATE state{};voice.pcm->GetState(&state);voice.pcm->GetVolume(&item.linear_gain);item.samples=state.SamplesPlayed;item.queued=state.BuffersQueued;}else{item.samples=voice.event;item.queued=voice.ended?0:1;item.output_frequency=voice.midi->frequency();item.channels=2;item.rate=44100;}result.push_back(std::move(item));};
         for(unsigned i=0;i<3;++i)if(channels[i])add(*channels[i],i);for(auto& voice:effects)add(*voice,3);return result;
     }
@@ -306,6 +338,7 @@ VALUE snapshot(VALUE){
     {try{auto& target=audio();auto records=target.invoke([&target]{return target.snapshot();});for(auto& item:records){text+=std::to_string(item.kind)+","+std::to_string(item.queued)+","+std::to_string(item.samples)+","+std::to_string(item.duration)+","+std::to_string(item.channels)+","+std::to_string(item.rate)+","+std::to_string(item.volume)+","+std::to_string(item.pitch)+","+(item.paused?"1":"0")+","+(item.fading?"1":"0")+","+item.decoder+","+(item.linear_gain>=0?std::to_string(item.linear_gain):"")+","+std::to_string(item.output_frequency)+"\n";}}catch(const std::exception& e){strncpy_s(failure,e.what(),_TRUNCATE);}}
     if(*failure)rb_raise(rb_path2class("RGSSError"),"Audio: %s",failure);return rb_str_new(text.data(),static_cast<long>(text.size()));
 }
+VALUE simulate_loss(VALUE,VALUE value){bool lost=RTEST(value);auto& target=audio();target.invoke([&target,lost]{target.simulate_loss(lost);});return value;}
 }
 void audio_shutdown(){worker.reset();}
-void init_audio(){VALUE module=rb_define_module("Audio");rb_define_singleton_method(module,"__play_at",RUBY_METHOD_FUNC(play_at),6);rb_define_singleton_method(module,"__position",RUBY_METHOD_FUNC(position),1);rb_define_singleton_method(module,"__play",RUBY_METHOD_FUNC(play),5);rb_define_singleton_method(module,"__stop",RUBY_METHOD_FUNC(stop),1);rb_define_singleton_method(module,"__fade",RUBY_METHOD_FUNC(fade),2);rb_define_singleton_method(module,"__snapshot",RUBY_METHOD_FUNC(snapshot),0);}
+void init_audio(){VALUE module=rb_define_module("Audio");rb_define_singleton_method(module,"__play_at",RUBY_METHOD_FUNC(play_at),6);rb_define_singleton_method(module,"__position",RUBY_METHOD_FUNC(position),1);rb_define_singleton_method(module,"__play",RUBY_METHOD_FUNC(play),5);rb_define_singleton_method(module,"__stop",RUBY_METHOD_FUNC(stop),1);rb_define_singleton_method(module,"__fade",RUBY_METHOD_FUNC(fade),2);rb_define_singleton_method(module,"__snapshot",RUBY_METHOD_FUNC(snapshot),0);rb_define_singleton_method(module,"__simulate_device_loss",RUBY_METHOD_FUNC(simulate_loss),1);}

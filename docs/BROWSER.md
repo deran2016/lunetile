@@ -4,7 +4,7 @@
 
 ## 사용하기
 
-Windows 11 x64와 기존 Visual C++ x86 런타임에 더해 **Microsoft Edge WebView2 Evergreen Runtime**이 필요합니다. [Microsoft 설치 안내](https://developer.microsoft.com/microsoft-edge/webview2/)에서 설치할 수 있습니다. 엔진은 자동 다운로드/설치하지 않습니다. SDK Loader는 x86 DLL에 정적으로 포함되어 `WebView2Loader.dll`을 따로 복사하지 않습니다.
+Windows 11 x64와 **Microsoft Edge WebView2 Evergreen Runtime**이 필요합니다. [Microsoft 설치 안내](https://developer.microsoft.com/microsoft-edge/webview2/)에서 설치할 수 있습니다. 엔진은 자동 다운로드/설치하지 않습니다. SDK Loader는 x86 DLL에 정적으로 포함되어 `WebView2Loader.dll`을 따로 복사하지 않습니다.
 
 이벤트의 Script 또는 게임 스크립트에서 호출합니다. 객체가 GC로 회수되지 않도록 전역 변수나 장면의 인스턴스 변수에 보관하세요.
 

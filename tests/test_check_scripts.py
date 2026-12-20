@@ -71,7 +71,7 @@ class RubyAnalysisTests(CheckScriptsBase):
   return self.codes(report,len(STOCK)-1),report
  def test_ruby_18_constructs(self):
   codes,_=self.analyze(b'x = Fixnum\n$KCODE = "u"\na = ?a\nb = s[0].chr\nc = obj.type\nrequire "jcode"\nrequire "zlib"\n')
-  self.assertEqual(codes,[(1,'error','removed-constant'),(2,'warning','kcode'),(3,'warning','char-literal'),(4,'warning','string-index'),(5,'warning','object-type'),(6,'error','removed-library'),(7,'info','require')])
+  self.assertEqual(codes,[(1,'info','removed-constant'),(2,'warning','kcode'),(3,'warning','char-literal'),(4,'warning','string-index'),(5,'warning','object-type'),(6,'error','removed-library'),(7,'info','require')])
  def test_patterns_in_strings_comments_and_arrays_are_ignored(self):
   codes,_=self.analyze(b'puts "Fixnum ?a s[0].chr" # Fixnum ?a\nif @parameters[2] == 0\nend\n')
   self.assertEqual(codes,[])
@@ -94,7 +94,7 @@ class RubyAnalysisTests(CheckScriptsBase):
   codes,_=self.analyze('p 1\n# 한글\n'.encode('cp949'))
   self.assertEqual(codes,[(2,'error','encoding')])
  def test_cli_exit_codes_and_json(self):
-  project=self.project([('Mine',b'x = Fixnum\n')])
+  project=self.project([('Mine',b'require "jcode"\n')])
   result=run('check',project,'--json')
   self.assertEqual(result.returncode,1,result.stderr)
   report=json.loads(result.stdout)

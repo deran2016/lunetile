@@ -1,6 +1,7 @@
 //! Project paths and small shared helpers.
 use crate::error::{Code, Error, Result};
 use crate::ini::{read_project_ini, TextEncoding};
+use crate::rgssad::{self, Archive};
 use std::path::{Component, Path, PathBuf};
 
 /// Path::resolve without the \\?\ prefix, so recorded paths match the Python tools.
@@ -74,6 +75,26 @@ pub fn scripts_path(target: &Path, ini_encoding: Option<TextEncoding>) -> Result
         return Err(Error::new(Code::UnsupportedProject, format!("No Data/Scripts.rxdata in {}", target.display())));
     }
     Ok(path)
+}
+
+/// Script archive bytes and where they came from. Like the runtime, Game.rgssad is read before loose files.
+pub fn read_scripts(target: &Path, ini_encoding: Option<TextEncoding>) -> Result<(String, Vec<u8>)> {
+    let archive_path = target.join("Game.rgssad");
+    if archive_path.is_file() {
+        let mut name = None;
+        if target.join("Game.ini").is_file() {
+            let (ini, _) = read_project_ini(&std::fs::read(target.join("Game.ini"))?, ini_encoding)?;
+            name = ini.get_ci("Game", "Scripts").filter(|value| !value.is_empty()).map(|value| value.replace('\\', "/"));
+        }
+        let name = name.unwrap_or_else(|| "Data/Scripts.rxdata".into());
+        let archive = Archive::open(&archive_path)?;
+        if archive.contains(&rgssad::normalize(name.as_bytes())) {
+            return Ok((format!("{}:{name}", path_text(&archive_path)), archive.read(name.as_bytes())?));
+        }
+    }
+    let path = scripts_path(target, ini_encoding)?;
+    let raw = std::fs::read(&path)?;
+    Ok((path_text(&path), raw))
 }
 
 /// json.dumps(value, ensure_ascii=False, indent=1) + "\n".
@@ -150,6 +171,12 @@ pub struct Item {
     pub is_link: bool,
 }
 
+impl Item {
+    pub fn parts(&self) -> Vec<String> {
+        self.relative.components().map(|part| part.as_os_str().to_string_lossy().to_string()).collect()
+    }
+}
+
 /// Key Path objects sort by on Windows: case-folded parts.
 pub fn sort_key(relative: &Path) -> Vec<String> {
     relative.components().map(|part| part.as_os_str().to_string_lossy().to_lowercase()).collect()
@@ -211,7 +238,7 @@ impl Drop for TempDir {
 /// Small non-cryptographic generator for new script ids (Python used random.randrange).
 pub fn random_below(limit: u64) -> u64 {
     use std::time::{SystemTime, UNIX_EPOCH};
-    thread_local!(static STATE: std::cell::Cell<u64> = std::cell::Cell::new(0));
+    thread_local!(static STATE: std::cell::Cell<u64> = const { std::cell::Cell::new(0) });
     STATE.with(|state| {
         let mut value = state.get();
         if value == 0 {

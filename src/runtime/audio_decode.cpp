@@ -27,23 +27,27 @@ void shape(AudioData& result,unsigned channels,unsigned rate){
     result.format.nBlockAlign=static_cast<WORD>(channels*2);result.format.nAvgBytesPerSec=rate*channels*2;
 }
 void append(AudioData& result,const unsigned char* bytes,size_t count){require(count<=limit-result.pcm.size(),"Decoded audio exceeds 128 MiB");result.pcm.insert(result.pcm.end(),bytes,bytes+count);}
+AudioData media(const std::vector<unsigned char>& bytes);
+// Players of the RGSS era accept files whose sizes disagree with the header; use the bytes that exist.
 AudioData wave(const std::vector<unsigned char>& bytes){
     require(bytes.size()>=12&&memcmp(bytes.data()+8,"WAVE",4)==0,"Invalid RIFF WAVE header");
-    size_t end=static_cast<size_t>(le32(bytes.data()+4))+8;require(end<=bytes.size()&&end>=12,"Truncated RIFF WAVE");
+    size_t end=static_cast<size_t>(le32(bytes.data()+4))+8;if(end<=12||end>bytes.size())end=bytes.size();
     const unsigned char *format=nullptr,*samples=nullptr,*sampler=nullptr;size_t fmt_size=0,count=0,smpl_size=0;
-    for(size_t pos=12;pos<end;){
-        require(end-pos>=8,"Truncated WAVE chunk header");auto* chunk=bytes.data()+pos;size_t size=le32(chunk+4);pos+=8;
-        require(size<=end-pos,"WAVE chunk exceeds RIFF bounds");
+    for(size_t pos=12;end-pos>=8;){
+        auto* chunk=bytes.data()+pos;size_t size=le32(chunk+4);pos+=8;
+        size=std::min(size,end-pos);
         if(!memcmp(chunk,"fmt ",4)){format=bytes.data()+pos;fmt_size=size;}
         if(!memcmp(chunk,"data",4)){samples=bytes.data()+pos;count=size;}
         if(!memcmp(chunk,"smpl",4)){sampler=bytes.data()+pos;smpl_size=size;}
-        pos+=size;if(size&1){require(pos<end,"Missing WAVE padding");++pos;}
+        pos+=size;if((size&1)&&pos<end)++pos;
     }
     require(format&&fmt_size>=16&&samples,"WAVE requires fmt and data chunks");
     unsigned tag=le16(format),channels=le16(format+2),rate=le32(format+4),block=le16(format+12),bits=le16(format+14);
     if(tag==WAVE_FORMAT_EXTENSIBLE){require(fmt_size>=40&&le16(format+16)>=22,"Truncated extensible WAVE");tag=le16(format+24);}
+    if(tag!=WAVE_FORMAT_PCM&&tag!=WAVE_FORMAT_IEEE_FLOAT)return media(bytes);
     require((tag==WAVE_FORMAT_PCM&&(bits==8||bits==16||bits==24||bits==32))||(tag==WAVE_FORMAT_IEEE_FLOAT&&bits==32),"Only PCM/float WAVE is supported");
-    require(block==channels*(bits/8)&&block&&count%block==0,"Invalid WAVE block alignment");
+    require(block==channels*(bits/8)&&block,"Invalid WAVE block alignment");
+    count-=count%block;
     AudioData result;shape(result,channels,rate);result.decoder="wav";
     size_t values=count/(bits/8);require(values<=limit/2,"Decoded WAVE exceeds 128 MiB");result.pcm.resize(values*2);
     for(size_t i=0;i<values;++i){

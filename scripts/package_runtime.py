@@ -6,6 +6,17 @@ from patch_runtime_ruby import PATCHES,revert
 
 ROOT=Path(__file__).resolve().parents[1]
 
+# Notices for the code linked into Lunetile.dll and the helper: file in licenses/ -> pinned source.
+NOTICES={'Ruby-COPYING':'ruby/COPYING','Ruby-COPYING.ja':'ruby/COPYING.ja','Ruby-BSDL':'ruby/BSDL','Ruby-LEGAL':'ruby/LEGAL',
+ 'zlib-LICENSE':'zlib-1.3.2/LICENSE','ogg-COPYING':'libogg-1.3.6/COPYING','vorbis-COPYING':'libvorbis-1.3.7/COPYING','webview2.txt':'webview2-1.0.4314.35/LICENSE.txt'}
+
+def copy_notices(destination,ruby,deps):
+ destination.mkdir()
+ for name,source in NOTICES.items():
+  path=ruby/source[5:] if source.startswith('ruby/') else deps/source
+  if path.read_bytes()!=(ROOT/'licenses'/name).read_bytes():raise ValueError('licenses/'+name+' does not match the pinned source')
+  shutil.copy2(ROOT/'licenses'/name,destination/name)
+
 def main():
  ap=argparse.ArgumentParser(description=__doc__)
  ap.add_argument('verification',type=Path);ap.add_argument('output',type=Path)
@@ -62,12 +73,8 @@ def main():
  shutil.copytree(ROOT/'docs',out/'docs')
  for name in ('ruby.lock.json','dependencies.lock.json','abi.json','exports.json'):shutil.copy2(ROOT/'src/runtime'/name,out/name)
  gate=json.loads((ROOT/'build/runtime-ruby-x86/patched-4.0.7/gate.json').read_text(encoding='utf-8-sig'))
- ruby=Path(gate['source_directory']);zlib=ROOT/'build/runtime-deps/zlib-1.3.2'
- notices=out/'licenses';notices.mkdir()
- for name in ('COPYING','COPYING.ja','BSDL','LEGAL'):shutil.copy2(ruby/name,notices/('Ruby-'+name))
- shutil.copy2(zlib/'LICENSE',notices/'zlib-LICENSE')
- for name,folder in [('ogg','libogg-1.3.6'),('vorbis','libvorbis-1.3.7')]:
-  shutil.copy2(ROOT/'build/runtime-deps'/folder/'COPYING',notices/(name+'-COPYING'))
+ ruby=Path(gate['source_directory'])
+ copy_notices(out/'licenses',ruby,ROOT/'build/runtime-deps')
  for name,(path,original,replacements) in PATCHES.items():
   patched=(ruby/path).read_bytes();pristine=revert(patched,replacements)
   if hashlib.sha256(pristine).hexdigest()!=original:raise ValueError('Ruby port patch does not match verified source: '+path)

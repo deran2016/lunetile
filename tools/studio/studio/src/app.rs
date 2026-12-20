@@ -3,15 +3,20 @@ use crate::messages::{friendly, Lang};
 use crate::shell;
 use crate::work::{self, Checked, Convert, Done, Inspection, Verdict};
 use eframe::egui::{self, Color32, RichText};
-use lunetile_core::error::Error;
+use lunetile_core::error::{Code, Error};
 use lunetile_core::ini::TextEncoding;
+use lunetile_core::update;
 use serde_json::Value;
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::Receiver;
+use std::sync::mpsc::{Receiver, TryRecvError};
 
 const GREEN: Color32 = Color32::from_rgb(46, 160, 67);
 const YELLOW: Color32 = Color32::from_rgb(210, 153, 34);
 const RED: Color32 = Color32::from_rgb(207, 34, 46);
+
+/// Nothing to update.
+const CURRENT: update::State = update::State { library_reset: false, outdated: false };
 
 enum Screen {
     Start,
@@ -19,7 +24,8 @@ enum Screen {
     NeedIni(PathBuf, Vec<(TextEncoding, String)>),
     NotXp,
     Checked(PathBuf, Box<Checked>),
-    Done { project: PathBuf, ini: Option<TextEncoding>, fresh: bool },
+    /// `state` tells what [update] would change in a project converted earlier.
+    Done { project: PathBuf, ini: Option<TextEncoding>, fresh: bool, state: update::State },
     Failed(Error),
 }
 
@@ -35,6 +41,8 @@ pub struct App {
     /// Result line under the buttons on the finished screen.
     note: Option<(Color32, String)>,
     package: Option<(PathBuf, Value)>,
+    /// Left-out files the user picked for the next ZIP.
+    include: BTreeSet<String>,
     details_open: bool,
 }
 
@@ -42,7 +50,7 @@ impl App {
     /// `initial`: a folder dropped on the exe icon starts checking right away.
     pub fn new(context: &egui::Context, initial: Option<PathBuf>) -> App {
         setup_style(context);
-        let mut app = App { lang: Lang::Ko, screen: Screen::Start, pending: None, advanced: false, widescreen: false, high_refresh: false, data_choice: None, note: None, package: None, details_open: false };
+        let mut app = App { lang: Lang::Ko, screen: Screen::Start, pending: None, advanced: false, widescreen: false, high_refresh: false, data_choice: None, note: None, package: None, include: BTreeSet::new(), details_open: false };
         if let Some(folder) = initial {
             let folder = if folder.is_file() { folder.parent().map(Path::to_path_buf).unwrap_or(folder) } else { folder };
             app.start_inspect(folder, None);
@@ -66,18 +74,23 @@ impl App {
         self.data_choice = None;
         self.note = None;
         self.package = None;
+        self.include.clear();
         self.details_open = false;
     }
 
     fn poll(&mut self) {
         let Some(receiver) = &self.pending else { return };
-        let Ok(done) = receiver.try_recv() else { return };
+        let done = match receiver.try_recv() {
+            Ok(done) => done,
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => Done::Crashed(Error::new(Code::Internal, "The worker stopped without a result")),
+        };
         self.pending = None;
         match done {
             Done::Inspected(result) => match result {
                 Ok((_, Inspection::NotXp)) => self.screen = Screen::NotXp,
                 Ok((source, Inspection::NeedIni(choices))) => self.screen = Screen::NeedIni(source, choices),
-                Ok((source, Inspection::Converted { ini })) => self.screen = Screen::Done { project: source, ini, fresh: false },
+                Ok((source, Inspection::Converted { ini, state })) => self.screen = Screen::Done { project: source, ini, fresh: false, state },
                 Ok((source, Inspection::Checked(checked))) => {
                     if checked.data.len() == 1 {
                         self.data_choice = Some(checked.data[0].0);
@@ -87,7 +100,7 @@ impl App {
                 Err(error) => self.screen = Screen::Failed(error),
             },
             Done::Converted(result) => match result {
-                Ok((output, _)) => self.screen = Screen::Done { project: output, ini: None, fresh: true },
+                Ok((output, _)) => self.screen = Screen::Done { project: output, ini: None, fresh: true, state: CURRENT },
                 Err(error) => self.screen = Screen::Failed(error),
             },
             Done::Packaged(result) => {
@@ -100,6 +113,17 @@ impl App {
                     Err(error) => self.note = Some((RED, format!("{}\n{}", friendly(&error, self.lang), error.message))),
                 }
             }
+            Done::Updated(result) => match result {
+                Ok(updated) => {
+                    let backup = updated.backup.map(|path| format!("\n{} {}", self.t("이전 파일 보관:", "Previous file:"), lunetile_core::project::path_text(&path))).unwrap_or_default();
+                    self.note = Some((GREEN, format!("{}{backup}", self.t("최신 상태로 맞췄어요.", "The game is up to date."))));
+                    if let Screen::Done { state, .. } = &mut self.screen {
+                        *state = CURRENT;
+                    }
+                }
+                Err(error) => self.note = Some((RED, format!("{}\n{}", friendly(&error, self.lang), error.message))),
+            },
+            Done::Crashed(error) => self.screen = Screen::Failed(error),
             Done::Synced(result) => match result {
                 Ok(text) => self.note = Some((GREEN, text)),
                 Err(error) => self.note = Some((RED, format!("{}\n{}", friendly(&error, self.lang), error.message))),
@@ -164,6 +188,7 @@ enum Action {
     Convert(Convert),
     Home,
     Package(PathBuf, Option<TextEncoding>),
+    Update(PathBuf, Option<TextEncoding>),
     Export(PathBuf, Option<TextEncoding>),
     Import(PathBuf, Option<TextEncoding>),
 }
@@ -237,7 +262,12 @@ impl App {
                 self.note = Some((YELLOW, self.t("친구에게 보낼 파일을 만드는 중이에요…", "Making the file to share…").into()));
                 self.package = None;
                 let desktop = shell::desktop();
-                self.pending = Some(work::spawn(move || Done::Packaged(work::package_to(&project, &desktop, ini))));
+                let includes: Vec<PathBuf> = self.include.iter().map(PathBuf::from).collect();
+                self.pending = Some(work::spawn(move || Done::Packaged(work::package_to(&project, &desktop, ini, &includes))));
+            }
+            Action::Update(project, ini) => {
+                self.note = None;
+                self.pending = Some(work::spawn(move || Done::Updated(update::update(&project, None, ini))));
             }
             Action::Export(project, ini) => {
                 let lang = self.lang;
@@ -302,7 +332,7 @@ impl App {
                 Action::None
             }
             Screen::Checked(source, checked) => self.checked_ui(ui, source.clone(), checked),
-            Screen::Done { project, ini, fresh } => self.done_ui(ui, project.clone(), *ini, *fresh),
+            Screen::Done { project, ini, fresh, state } => self.done_ui(ui, project.clone(), *ini, *fresh, state),
             Screen::Failed(error) => {
                 light(ui, RED, lang.pick("멈췄어요", "Stopped"));
                 ui.label(RichText::new(friendly(error, lang)).size(21.0));
@@ -331,9 +361,18 @@ impl App {
                 details(ui, lang, reason);
                 false
             }
+            Verdict::BrokenScripts(count) => {
+                light(ui, RED, lang.pick("직접 넣은 스크립트를 먼저 고쳐야 해요", "Fix your own scripts first"));
+                ui.label(format!("{count}{}", lang.pick("곳의 문법 때문에 새 엔진이 스크립트를 읽지 못해요. 아래 위치를 RPG Maker XP에서 고쳐 주세요.", " places keep the new engine from reading the scripts. Fix the places listed below in RPG Maker XP.")));
+                false
+            }
             _ if checked.data_error.is_some() => {
                 let error = checked.data_error.clone().unwrap();
-                light(ui, RED, lang.pick("게임 글자를 읽을 수 없어요", "The game's text could not be read"));
+                light(ui, RED, match error.code {
+                    Code::Encoding => lang.pick("게임 글자를 읽을 수 없어요", "The game's text could not be read"),
+                    Code::EventScripts => lang.pick("이벤트에 스크립트 명령이 있어요", "Events contain Script commands"),
+                    _ => lang.pick("게임 데이터를 읽을 수 없어요", "The game's data could not be read"),
+                });
                 ui.label(friendly(&error, lang));
                 details(ui, lang, &error.message);
                 false
@@ -405,7 +444,7 @@ impl App {
         action
     }
 
-    fn done_ui(&mut self, ui: &mut egui::Ui, project: PathBuf, ini: Option<TextEncoding>, fresh: bool) -> Action {
+    fn done_ui(&mut self, ui: &mut egui::Ui, project: PathBuf, ini: Option<TextEncoding>, fresh: bool, state: &update::State) -> Action {
         let lang = self.lang;
         if fresh {
             light(ui, GREEN, lang.pick("다 바꿨어요!", "All done!"));
@@ -416,6 +455,20 @@ impl App {
         ui.add_space(12.0);
         let mut action = Action::None;
         let busy = self.busy();
+        if *state != CURRENT {
+            light(ui, YELLOW, if state.library_reset { lang.pick("RPG Maker XP가 게임 설정을 되돌렸어요", "RPG Maker XP reset the game settings") } else { lang.pick("새 Lunetile로 바꿀 수 있어요", "A different Lunetile version is available") });
+            ui.label(if state.library_reset {
+                lang.pick("편집기에서 저장하면 생기는 일이에요. 버튼을 누르면 다시 Lunetile로 실행돼요. 맵과 데이터는 그대로예요.", "This happens when the editor saves. Press the button to run on Lunetile again. Maps and data stay as they are.")
+            } else {
+                lang.pick("게임 안의 Lunetile.dll이 이 도구에 들어 있는 것과 달라요. 이전 파일은 migration 폴더에 보관해요.", "The game's Lunetile.dll differs from the one in this tool. The old file is kept in the migration folder.")
+            });
+            ui.add_enabled_ui(!busy, |ui| {
+                if ui.button(if state.library_reset { lang.pick("설정 다시 맞추기", "Restore the settings") } else { lang.pick("Lunetile 바꾸기", "Replace Lunetile") }).clicked() {
+                    action = Action::Update(project.clone(), ini);
+                }
+            });
+            ui.add_space(12.0);
+        }
         ui.vertical_centered(|ui| {
             if big_button(ui, lang.pick("▶ 게임 해 보기", "▶ Play the game"), GREEN).clicked() {
                 if let Err(error) = shell::run_game(&project) {
@@ -425,7 +478,7 @@ impl App {
             if big_button(ui, lang.pick("📂 폴더 열기", "📂 Open folder"), Color32::from_rgb(9, 105, 218)).clicked() {
                 shell::open_folder(&project);
             }
-            ui.add_enabled_ui(!busy, |ui| {
+            ui.add_enabled_ui(!busy && !state.library_reset, |ui| {
                 if big_button(ui, lang.pick("🎁 친구에게 보낼 파일 만들기", "🎁 Make a file to share"), Color32::from_rgb(130, 80, 223)).clicked() {
                     action = Action::Package(project.clone(), ini);
                 }
@@ -459,6 +512,29 @@ impl App {
                 egui::CollapsingHeader::new(lang.pick("찾지 못한 파일 보기", "Show missing files")).show(ui, |ui| {
                     let text: String = assets["missing"].as_array().into_iter().flatten().map(|row| format!("{}/{} ({})\n", row["folder"].as_str().unwrap_or(""), row["name"].as_str().unwrap_or(""), row["first_use"].as_str().unwrap_or(""))).collect();
                     copyable(ui, lang, &text);
+                });
+            }
+            let addable = work::addable(report);
+            if !addable.is_empty() {
+                egui::CollapsingHeader::new(format!("{} ({})", lang.pick("넣지 않은 파일 보기", "Show files left out"), addable.len())).show(ui, |ui| {
+                    ui.label(lang.pick("게임 파일이 아닌 것 같아서 뺐어요. 설명서처럼 꼭 필요한 파일이 있으면 골라서 다시 만드세요.", "These do not look like game files. Pick the ones players need, such as a manual, and make the file again."));
+                    egui::ScrollArea::vertical().id_salt("left-out").max_height(180.0).show(ui, |ui| {
+                        for path in addable {
+                            let mut chosen = self.include.contains(&path);
+                            if ui.checkbox(&mut chosen, &path).changed() {
+                                if chosen {
+                                    self.include.insert(path);
+                                } else {
+                                    self.include.remove(&path);
+                                }
+                            }
+                        }
+                    });
+                    ui.add_enabled_ui(!busy && !self.include.is_empty(), |ui| {
+                        if ui.button(lang.pick("고른 파일도 넣어서 다시 만들기", "Make it again with the picked files")).clicked() {
+                            action = Action::Package(project.clone(), ini);
+                        }
+                    });
                 });
             }
         }

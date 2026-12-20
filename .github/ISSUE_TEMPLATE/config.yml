@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: 사용 안내 / Guide
+    url: https://github.com/deran2016/lunetile/blob/main/docs/TOOLS.md
+    about: 변환이 거부되거나 게임이 멈출 때 먼저 확인할 내용 / What to check first

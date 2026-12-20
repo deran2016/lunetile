@@ -86,31 +86,42 @@ pub fn edited_files(folder: &Path, index: &Map<String, Value>) -> Vec<String> {
     changed
 }
 
+/// Index entries may only name files directly inside the export folder.
+fn contained(folder: &Path, file: &str) -> Result<bool> {
+    let base = resolve(folder)?;
+    Ok(folder.join(file).parent().and_then(|parent| resolve(parent).ok()).is_some_and(|parent| parent == base))
+}
+
 pub fn export(target: &Path, folder: &Path, encoding: TextEncoding, force: bool, ini_encoding: Option<TextEncoding>) -> Result<Map<String, Value>> {
     let source = scripts_path(target, ini_encoding)?;
     let raw = std::fs::read(&source)?;
     let entries = marshal::read(&raw)?;
+    let mut old_files = Vec::new();
     if folder.exists() {
         if !folder.is_dir() {
             return Err(sync_error(Code::Usage, format!("{} is not a folder", folder.display())));
         }
         if folder.join(INDEX).exists() {
             let old = load_index(folder)?;
+            for (position, item) in old["scripts"].as_array().into_iter().flatten().enumerate() {
+                if let Some(file) = item_file(item) {
+                    if !contained(folder, file)? {
+                        return Err(sync_error(Code::InvalidData, format!("{INDEX} entry {position}: file must sit in the export folder")));
+                    }
+                    old_files.push(file.to_string());
+                }
+            }
             let changed = edited_files(folder, &old);
             if !changed.is_empty() && !force {
                 return Err(sync_error(Code::SyncConflict, format!("{} exported file(s) were edited and not imported, e.g. {}; import first or pass --force", changed.len(), changed[0])));
-            }
-            for item in old["scripts"].as_array().into_iter().flatten() {
-                if let Some(file) = item_file(item) {
-                    let _ = std::fs::remove_file(folder.join(file));
-                }
             }
         } else if std::fs::read_dir(folder)?.next().is_some() {
             return Err(sync_error(Code::OutputExists, format!("{} is not empty and has no {INDEX}; refusing to mix files", folder.display())));
         }
     }
-    std::fs::create_dir_all(folder)?;
+    // Every script is converted before the previous export is touched.
     let mut scripts = Vec::new();
+    let mut files = Vec::new();
     for (position, entry) in entries.iter().enumerate() {
         let name = decode(&entry.name, encoding, &format!("Script {position} name"))?;
         let body = entry.source()?;
@@ -118,8 +129,15 @@ pub fn export(target: &Path, folder: &Path, encoding: TextEncoding, force: bool,
         // Bodies are written byte-for-byte when already UTF-8; other encodings are converted for editors.
         let data = if encoding == TextEncoding::Utf8 { body } else { text.into_bytes() };
         let file = file_name(position, &name);
-        std::fs::write(folder.join(&file), &data)?;
         scripts.push(json!({"id": entry.id, "name": name, "file": file, "sha256": sha256(&data)}));
+        files.push((file, data));
+    }
+    std::fs::create_dir_all(folder)?;
+    for file in old_files {
+        let _ = std::fs::remove_file(folder.join(file));
+    }
+    for (file, data) in files {
+        std::fs::write(folder.join(file), data)?;
     }
     let mut index = Map::new();
     index.insert("format".into(), json!(FORMAT));
@@ -172,7 +190,6 @@ pub fn import(folder: &Path, target: &Path, force: bool, ini_encoding: Option<Te
     let old: HashMap<i64, &Entry> = entries.iter().map(|entry| (entry.id, entry)).collect();
     let items = index["scripts"].as_array().cloned().unwrap_or_default();
     let mut used: HashSet<i64> = items.iter().filter_map(|item| item.get("id").and_then(Value::as_i64)).collect();
-    let folder_resolved = resolve(folder)?;
     let mut result: Vec<(i64, Vec<u8>, Vec<u8>)> = Vec::new();
     let mut files = HashSet::new();
     let mut scripts = Vec::new();
@@ -181,8 +198,7 @@ pub fn import(folder: &Path, target: &Path, force: bool, ini_encoding: Option<Te
             return Err(sync_error(Code::InvalidData, format!("{INDEX} entry {position}: needs \"file\" and \"name\"")));
         };
         let path = folder.join(file);
-        let parent_ok = path.parent().and_then(|parent| resolve(parent).ok()).is_some_and(|parent| parent == folder_resolved);
-        if !parent_ok {
+        if !contained(folder, file)? {
             return Err(sync_error(Code::InvalidData, format!("{INDEX} entry {position}: file must sit in the export folder")));
         }
         if !files.insert(file.to_lowercase()) {
@@ -281,6 +297,33 @@ mod tests {
         assert!(import(&out, &project, false, None, true, || false).unwrap().changed);
         assert_eq!(marshal::read(&std::fs::read(&rx).unwrap()).unwrap()[1].source().unwrap(), b"edited");
         assert_eq!(std::fs::read(rx.with_file_name("Scripts.rxdata.bak")).unwrap(), original);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn export_stays_inside_its_folder_and_keeps_files_on_failure() {
+        let dir = temp("contained");
+        let project = dir.join("project");
+        let rx = project.join("Data/Scripts.rxdata");
+        std::fs::write(&rx, archive(&[(22, b"Main", b"begin\r\nend\r\n")])).unwrap();
+        let out = dir.join("scripts");
+        export(&project, &out, TextEncoding::Utf8, false, None).unwrap();
+        let victim = dir.join("victim.txt");
+        std::fs::write(&victim, b"keep").unwrap();
+        let good = std::fs::read(out.join(INDEX)).unwrap();
+        for file in ["../victim.txt".to_string(), victim.to_string_lossy().to_string()] {
+            let index = json!({"format": FORMAT, "encoding": "UTF-8", "scripts": [{"file": file, "sha256": sha256(b"keep")}]});
+            std::fs::write(out.join(INDEX), index.to_string()).unwrap();
+            for force in [false, true] {
+                assert_eq!(export(&project, &out, TextEncoding::Utf8, force, None).unwrap_err().code, Code::InvalidData);
+            }
+            assert_eq!(std::fs::read(&victim).unwrap(), b"keep");
+        }
+        // A script that cannot be converted leaves the previous export complete.
+        std::fs::write(out.join(INDEX), good).unwrap();
+        std::fs::write(&rx, archive(&[(22, b"Main", b"\xff")])).unwrap();
+        assert_eq!(export(&project, &out, TextEncoding::Utf8, false, None).unwrap_err().code, Code::Encoding);
+        assert_eq!(std::fs::read(out.join("000_Main.rb")).unwrap(), b"begin\r\nend\r\n");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
