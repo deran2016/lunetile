@@ -15,7 +15,7 @@ embed-resource = "=3.0.12"
 [dependencies]
 lunetile-core = { path = "../core" }
 # wgpu (DirectX 12, with a software fallback) also runs where OpenGL is missing, such as Windows Sandbox.
-eframe = { version = "=0.35.0", default-features = false, features = ["accesskit", "default_fonts", "wgpu"] }
+eframe = { version = "=0.38.1", default-features = false, features = ["accesskit", "default_fonts", "wgpu"] }
 # eframe leaves winit's own defaults off; turn them on as eframe's default features would.
 winit = "=0.30.13"
 rfd = "=0.18.0"
