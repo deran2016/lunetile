@@ -14,6 +14,15 @@ function Invoke-Logged([string]$Program, [object[]]$Parameters, [string]$Log) {
     }
 }
 
+# Get-FileHash is a script function in Windows PowerShell 5.1. It goes missing when PowerShell 7
+# starts 5.1 through another program, because PSModulePath then lists the PowerShell 7 modules first.
+function Get-Sha256([string]$Path) {
+    $stream = [IO.File]::OpenRead($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path))
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try { return [BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-', '').ToLowerInvariant() }
+    finally { $sha.Dispose(); $stream.Dispose() }
+}
+
 # Downloads to a partial file, checks SHA-256, then renames. Only transport failures are retried:
 # a wrong hash means different bytes, not a bad connection.
 function Get-VerifiedArchive([string]$Uri, [string]$Path, [string]$Sha256, [int]$Attempts = 4, [int]$DelaySeconds = 5) {
@@ -35,13 +44,13 @@ function Get-VerifiedArchive([string]$Uri, [string]$Path, [string]$Sha256, [int]
                 Start-Sleep -Seconds ($DelaySeconds * $attempt)
             }
         }
-        $digest = (Get-FileHash -LiteralPath $partial -Algorithm SHA256).Hash.ToLowerInvariant()
+        $digest = Get-Sha256 $partial
         if ($digest -ne $Sha256) {
             Remove-Item -LiteralPath $partial -Force
             throw "SHA-256 mismatch for $Uri (expected $Sha256, got $digest); refusing to use it"
         }
         Move-Item -LiteralPath $partial -Destination $Path
     }
-    $digest = (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
+    $digest = Get-Sha256 $Path
     if ($digest -ne $Sha256) { throw "SHA-256 mismatch for $Path (expected $Sha256, got $digest); refusing to use it" }
 }

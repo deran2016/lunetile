@@ -1,5 +1,5 @@
 """Release assets, crate notices and the runtime download helper."""
-import hashlib,http.server,json,re,shutil,subprocess,sys,tempfile,threading,unittest
+import hashlib,http.server,json,os,re,shutil,subprocess,sys,tempfile,threading,unittest
 from pathlib import Path
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'scripts'))
@@ -79,9 +79,9 @@ class DownloadTests(unittest.TestCase):
   self.addCleanup(self.server.server_close);self.addCleanup(self.server.shutdown)
   self.temp=tempfile.TemporaryDirectory();self.addCleanup(self.temp.cleanup);self.folder=Path(self.temp.name)
 
- def run_shell(self,shell,command):
+ def run_shell(self,shell,command,env=None):
   script="$ErrorActionPreference='Stop'; . '"+str(ROOT/'scripts/runtime_build_tools.ps1')+"'; "+command
-  return subprocess.run([shell,'-NoProfile','-ExecutionPolicy','Bypass','-Command',script],capture_output=True,text=True,encoding='utf-8',errors='replace',cwd=self.folder,timeout=60)
+  return subprocess.run([shell,'-NoProfile','-ExecutionPolicy','Bypass','-Command',script],capture_output=True,text=True,encoding='utf-8',errors='replace',cwd=self.folder,env=env,timeout=60)
 
  def fetch(self,shell,name,codes,digest=None):
   self.server.codes[:]=codes;self.server.hits.clear();target=self.folder/name
@@ -97,6 +97,18 @@ class DownloadTests(unittest.TestCase):
      target,result=self.fetch(shell,shell+'-fail',codes,digest)
      self.assertNotEqual(result.returncode,0);self.assertEqual(len(self.server.hits),hits)
      self.assertEqual([p.name for p in self.folder.glob(shell+'-fail*')],[])
+
+ @unittest.skipUnless('powershell' in SHELLS,'Windows PowerShell is not installed')
+ def test_hash_works_when_powershell_7_modules_come_first(self):
+  # PowerShell 7 -> Python -> Windows PowerShell inherits this module path, as on GitHub runners.
+  module=self.folder/'modules/Microsoft.PowerShell.Utility';module.mkdir(parents=True)
+  (module/'Microsoft.PowerShell.Utility.psd1').write_text("@{ModuleVersion='7.0.0.0';GUID='1DA87E53-152B-403E-98DC-74D7B4D63D59';CompatiblePSEditions=@('Core');PowerShellVersion='3.0';CmdletsToExport=@('Get-FileHash')}",encoding='utf-8')
+  (self.folder/'a [1].bin').write_bytes(b'archive')
+  env=dict(os.environ,PSModulePath=str(module.parent)+os.pathsep+os.environ.get('PSModulePath',''))
+  broken=self.run_shell('powershell',"Get-FileHash -LiteralPath 'a [1].bin'",env)
+  self.assertNotEqual(broken.returncode,0)
+  result=self.run_shell('powershell',"Get-Sha256 'a [1].bin'",env)
+  self.assertEqual(result.returncode,0,result.stderr);self.assertEqual(result.stdout.strip(),hashlib.sha256(b'archive').hexdigest())
 
  def test_corrupt_cache_is_refused_and_kept(self):
   target=self.folder/'cached';target.write_bytes(b'other')
