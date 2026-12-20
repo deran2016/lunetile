@@ -8,7 +8,7 @@ Lunetile is the public project name; retain legacy RGSSXP identifiers where requ
 - `scripts/`: PowerShell builds and Python migration, packaging, inspection, and profiling tools.
 - `tests/`: Python unit tests, Ruby scenarios, and native probes.
 - `tools/etw/`: optional Windows trace extractor.
-- `docs/VALIDATION.md`: independent-build evidence; `docs/history/`: earlier implementation and acceptance records.
+- `docs/TOOLS.md`, `docs/BUILDING.md`: user guide and build instructions. `docs/VALIDATION.md`: independent-build evidence; `docs/history/`: earlier implementation and acceptance records.
 - `licenses/`: upstream notices. `build/`: ignored downloads, binaries, and local verification outputs.
 
 `template-xp/` is the user-supplied release project. Its launcher, project file, data, and game assets are the explicit exception to ignored game inputs. Never commit its original RGSS DLL, personal saves, logs, or unrelated proprietary files. Preserve template inputs; package only converted copies.
@@ -22,17 +22,17 @@ python -m pip install -r requirements-dev.txt
 powershell -NoProfile -File scripts/build_runtime.ps1 -BaseRuby "BOOTSTRAP_RUBY_EXE"
 python -X utf8 -B -m unittest discover -s tests -v
 python -B scripts/inspect_runtime.py build/runtime-native/bin/Release/Lunetile.dll
-cargo test --locked --manifest-path tools/studio/Cargo.toml
-cargo build --locked --release --manifest-path tools/studio/Cargo.toml -p lunetile -p lunetile-studio
+cargo +1.94.0 test --locked --manifest-path tools/studio/Cargo.toml
+cargo +1.94.0 build --locked --release --manifest-path tools/studio/Cargo.toml -p lunetile -p lunetile-studio
 ```
 
-These install development dependencies, build the runtime, run unit tests, inspect DLL architecture/exports, and build the Rust Lunetile tools (`tools/studio/`), which embed the runtime binaries, so rebuild them after the runtime. The CLI-based tests skip when `lunetile.exe` is not built.
+These install development dependencies, build the runtime, run unit tests, inspect DLL architecture/exports, and build the Rust Lunetile tools (`tools/studio/`), which embed the runtime binaries, so rebuild them after the runtime. The CLI-based tests skip when `lunetile.exe` is not built; CI rejects skips outside `ALLOWED_SKIPS` in `scripts/verify_ci.py`. Lint with `cargo +1.94.0 clippy ... --all-targets -- -D warnings`. Test the example server with `python -X utf8 -B scripts/test_example_server.py NEW_OUTPUT`, which uses synthetic data.
 
 ```powershell
 python -B scripts/migrate_project.py "ORIGINAL_PROJECT" "NEW_PROJECT"
 ```
 
-Use a nonexistent output directory, then run its `Game.exe`. Specify actual text encodings when required; see README.md. Never overwrite the original project.
+Use a nonexistent output directory, then run its `Game.exe`. Specify actual text encodings when required; see `docs/TOOLS.md`. Never overwrite the original project.
 
 ## Coding Style & Naming Conventions
 

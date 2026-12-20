@@ -1,8 +1,8 @@
-//! `lunetile`: command-line front end of the Lunetile tools (migrate, check, sync, package).
+//! `lunetile`: command-line front end of the Lunetile tools (migrate, check, sync, package, update).
 //! Messages and exit codes follow the Python tools it replaces.
 use lunetile_core::error::Error;
 use lunetile_core::ini::TextEncoding;
-use lunetile_core::{check, migrate, package, project, resources, sync};
+use lunetile_core::{check, migrate, package, project, resources, sync, update};
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -21,6 +21,9 @@ commands:
   package PROJECT OUTPUT.zip [--include P]... [--name N] [--ruby P] [--no-assets]
           [--ini-encoding E] [--strict]
       Build a ZIP for players from a converted project.
+  update PROJECT [--dll P] [--ini-encoding E]
+      Replace an older Lunetile.dll in a converted project (the old file is kept in
+      migration/runtime-backup) and restore Game.ini after an RPG Maker XP save.
   toolkit
       Print the folder holding the extracted runtime and helpers.
 
@@ -249,6 +252,29 @@ fn run_package(args: Args) -> Result<ExitCode, String> {
     Ok(if args.flag("--strict") && !missing.is_empty() { ExitCode::from(1) } else { ExitCode::SUCCESS })
 }
 
+fn run_update(args: Args) -> Result<ExitCode, String> {
+    args.allow(&[], &["--dll", "--ini-encoding"])?;
+    let positional = args.positional(1..=1)?;
+    let dll = args.value("--dll").map(PathBuf::from);
+    Ok(match update::update(Path::new(&positional[0]), dll.as_deref(), args.encoding("--ini-encoding")?) {
+        Ok(result) => {
+            if result.library_restored {
+                println!("Game.ini selects Lunetile.dll again");
+            }
+            if result.from.as_deref() == Some(result.to.as_str()) {
+                println!("Lunetile.dll is already current: {}", result.to);
+            } else {
+                println!("Lunetile.dll updated: {} -> {}", result.from.as_deref().unwrap_or("missing"), result.to);
+            }
+            if let Some(backup) = result.backup {
+                println!("Previous file kept as {}", backup.display());
+            }
+            ExitCode::SUCCESS
+        }
+        Err(error) => stop("Update stopped", error, 1),
+    })
+}
+
 fn main() -> ExitCode {
     let mut raw: VecDeque<String> = std::env::args().skip(1).collect();
     let Some(command) = raw.pop_front() else {
@@ -264,6 +290,7 @@ fn main() -> ExitCode {
         "check" => run_check(args),
         "sync" => run_sync(args),
         "package" => run_package(args),
+        "update" => run_update(args),
         "toolkit" => resources::Toolkit::open().map(|toolkit| {
             println!("{}", toolkit.root.display());
             ExitCode::SUCCESS

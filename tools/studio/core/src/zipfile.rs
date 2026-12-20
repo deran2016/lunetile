@@ -99,8 +99,8 @@ pub fn write(path: &Path, entries: &[(String, Source)], time: (i64, u32, u32, u3
     if !(1980..=2107).contains(&year) {
         return Err(zip_error("ZIP does not support timestamps outside 1980-2107"));
     }
-    let dosdate = (((year - 1980) as u32) << 9 | month << 5 | day) as u16;
-    let dostime = (hour << 11 | minute << 5 | second / 2) as u16;
+    let dosdate = ((((year - 1980) as u32) << 9) | (month << 5) | day) as u16;
+    let dostime = ((hour << 11) | (minute << 5) | (second / 2)) as u16;
     let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(path)?;
     let mut records = Vec::new();
     let mut hashes = Vec::new();

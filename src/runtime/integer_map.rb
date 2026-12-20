@@ -77,7 +77,8 @@ module RGSSXP
     end
     def each
       return enum_for(:each) unless block_given?
-      keys.each { |key| yield(key, self[key]) if key?(key) }
+      # One pair per step, so `each { |pair| }` receives [key, value] like an ordinary Hash.
+      keys.each { |key| yield([key, self[key]]) if key?(key) }
       self
     end
     alias each_pair each
@@ -90,6 +91,49 @@ module RGSSXP
       return enum_for(:each_value) unless block_given?
       each { |_, value| yield(value) }
       self
+    end
+
+    def delete_if
+      return enum_for(:delete_if) unless block_given?
+      raise FrozenError, 'Frozen integer ID table' if frozen?
+      each { |key, value| delete(key) if yield(key, value) }
+    end
+    def reject!(&block)
+      return enum_for(:reject!) unless block
+      before = size
+      delete_if(&block)
+      size == before ? nil : self
+    end
+    def keep_if
+      return enum_for(:keep_if) unless block_given?
+      delete_if { |key, value| !yield(key, value) }
+    end
+    def select!(&block)
+      return enum_for(:select!) unless block
+      before = size
+      keep_if(&block)
+      size == before ? nil : self
+    end
+    alias filter! select!
+    def merge!(*tables)
+      tables.each do |table|
+        table.each { |key, value| self[key] = block_given? && key?(key) ? yield(key, self[key], value) : value }
+      end
+      self
+    end
+    alias update merge!
+    def shift
+      raise FrozenError, 'Frozen integer ID table' if frozen?
+      key = keys.first
+      key.nil? ? nil : [key, delete(key)]
+    end
+    # Hash copies in C would skip the bucket order.
+    def merge(*tables, &block)
+      dup.merge!(*tables, &block)
+    end
+    def reject(&block)
+      return enum_for(:reject) unless block
+      dup.delete_if(&block)
     end
 
     def initialize_copy(other)
@@ -119,9 +163,9 @@ module RGSSXP
       @ordered_values = nil
     end
 
-    # shortcut: stock scripts use only the mutators above; reject other inherited mutations before they can corrupt bucket order.
-    %i[merge! update replace delete_if reject! keep_if select! filter! shift rehash transform_keys! transform_values! compact! compare_by_identity default= default_proc=].each do |name|
-      define_method(name) { |*| raise NotImplementedError, "Integer ID table #{name} is outside stock XP support" }
+    # shortcut: scripts use the mutators above; reject other inherited mutations before they can corrupt bucket order.
+    %i[replace rehash transform_keys! transform_values! compact! compare_by_identity default= default_proc=].each do |name|
+      define_method(name) { |*| raise NotImplementedError, "Integer ID table #{name} is not supported" }
     end
   end
 

@@ -2,7 +2,7 @@
 //! (port of scripts/check_scripts.py). Read-only: the project is never changed.
 use crate::error::{Code, Error, Result};
 use crate::marshal::{self, Entry};
-use crate::project::{path_text, scripts_path, TempDir};
+use crate::project::{path_text, read_scripts, TempDir};
 use crate::resources::{self, sha256};
 use crate::ini::TextEncoding;
 use crate::transform::{self, strip_legacy_pacing};
@@ -55,9 +55,9 @@ pub fn classify(entries: &[Entry], accepted: &BTreeMap<String, BTreeSet<String>>
         let kind = if source.starts_with(EDITOR_FIX) {
             "editor-fix"
         } else if let Some(known) = accepted.get(&name) {
-            if known.contains(&sha256(&source)) {
-                "stock"
-            } else if name == "Main" && known.iter().any(|hash| [false, true].iter().any(|separate| strip_legacy_pacing(&String::from_utf8_lossy(&source), hash, &legacy, *separate).is_some_and(|text| !text.is_empty()))) {
+            if known.contains(&sha256(&source))
+                || name == "Main" && known.iter().any(|hash| [false, true].iter().any(|separate| strip_legacy_pacing(&String::from_utf8_lossy(&source), hash, &legacy, *separate).is_some_and(|text| !text.is_empty())))
+            {
                 "stock"
             } else {
                 "edited-stock"
@@ -94,7 +94,7 @@ fn finding(index: usize, line: usize, level: &str, code: &str, message: &str) ->
 pub fn analyze(entries: &[Entry], kinds: &[&str], ruby_path: Option<&Path>) -> Result<Vec<Map<String, Value>>> {
     let mut findings = Vec::new();
     let directory = TempDir::new("lunetile-check-")?;
-    let mut arguments = Vec::new();
+    let mut arguments = String::new();
     for (index, (entry, kind)) in entries.iter().zip(kinds).enumerate() {
         if *kind != "custom" && *kind != "edited-stock" {
             continue;
@@ -105,9 +105,9 @@ pub fn analyze(entries: &[Entry], kinds: &[&str], ruby_path: Option<&Path>) -> R
             findings.push(finding(index, line, "error", "encoding", "Script text is not UTF-8; the runtime refuses to load it (re-save the text as UTF-8)"));
             continue;
         }
-        let path = directory.path.join(format!("{index:03}.rb"));
-        std::fs::write(&path, &source)?;
-        arguments.push(format!("{}{}", if *kind == "edited-stock" { "stock:" } else { "" }, path_text(&path)));
+        let name = format!("{index:03}.rb");
+        std::fs::write(directory.path.join(&name), &source)?;
+        arguments += &format!("{}{name}\n", if *kind == "edited-stock" { "stock:" } else { "" });
     }
     if arguments.is_empty() {
         return Ok(findings);
@@ -120,9 +120,9 @@ pub fn analyze(entries: &[Entry], kinds: &[&str], ruby_path: Option<&Path>) -> R
     };
     let (analyzer, compat) = (toolkit.path(ANALYZER), toolkit.path(COMPAT));
     ruby::check(&ruby_exe)?;
-    let mut all = vec![path_text(&analyzer), path_text(&compat)];
-    all.extend(arguments);
-    let output = ruby::run(&ruby_exe, &all)?;
+    let list = directory.path.join("scripts.txt");
+    std::fs::write(&list, arguments)?;
+    let output = ruby::run(&ruby_exe, [path_text(&analyzer), path_text(&compat), format!("@{}", path_text(&list))])?;
     let stdout = String::from_utf8_lossy(&output.stdout).to_string();
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr).to_string();
@@ -142,9 +142,9 @@ pub fn analyze(entries: &[Entry], kinds: &[&str], ruby_path: Option<&Path>) -> R
 }
 
 pub fn check(target: &Path, ruby_choice: RubyChoice, ini_encoding: Option<TextEncoding>) -> Result<Value> {
-    let path = scripts_path(target, ini_encoding)?;
-    let project = if target.is_dir() { target.to_path_buf() } else { path.parent().and_then(Path::parent).unwrap_or(Path::new("")).to_path_buf() };
-    let entries = marshal::read(&std::fs::read(&path)?)?;
+    let (path, raw) = read_scripts(target, ini_encoding)?;
+    let project = if target.is_dir() { target.to_path_buf() } else { target.parent().and_then(Path::parent).unwrap_or(Path::new("")).to_path_buf() };
+    let entries = marshal::read(&raw)?;
     let (accepted, converted) = stock_hashes(&project)?;
     let kinds = classify(&entries, &accepted)?;
     let names: Vec<String> = entries.iter().map(|entry| String::from_utf8_lossy(&entry.name).to_string()).collect();
@@ -172,7 +172,7 @@ pub fn check(target: &Path, ruby_choice: RubyChoice, ini_encoding: Option<TextEn
         counts.insert(kind.into(), json!(kinds.iter().filter(|item| **item == kind).count()));
     }
     let mut report = Map::new();
-    report.insert("scripts_path".into(), json!(path_text(&path)));
+    report.insert("scripts_path".into(), json!(path));
     report.insert("converted".into(), json!(converted));
     report.insert("counts".into(), Value::Object(counts));
     report.insert("migration".into(), if converted { Value::Null } else { json!(migration_verdict(&entries)) });

@@ -37,6 +37,7 @@ def observe_movie(output,stop,observed):
 
 def main():
  parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('output',type=Path)
+ parser.add_argument('--dll',type=Path,default=ROOT/'build/runtime-native/bin/Release/LunetileVXA.dll')
  args=parser.parse_args();output=args.output.resolve();output.mkdir(parents=True,exist_ok=False)
  fixtures=output/'fixtures';fixtures.mkdir()
  ffmpeg=shutil.which('ffmpeg')
@@ -53,10 +54,10 @@ def main():
  bad=[(fixtures/'missing.ogv').as_posix(),corrupt.as_posix(),truncated.as_posix()]
  prefix=f'MOVIE_PATHS = {json.dumps(movies)}\nBAD_MOVIE_PATHS = {json.dumps(bad)}\n'
  reports={}
- reports['audio']=run(output/'audio',(ROOT/'tests/runtime_vxa_audio_position.rb').read_bytes())
+ reports['audio']=run(output/'audio',(ROOT/'tests/runtime_vxa_audio_position.rb').read_bytes(),dll=args.dll)
  stop=threading.Event();observed={'max_frame_colors':0}
  observer=threading.Thread(target=observe_movie,args=(output/'movie',stop,observed));observer.start()
- try:reports['movie']=run(output/'movie',prefix.encode()+(ROOT/'tests/runtime_vxa_movie.rb').read_bytes())
+ try:reports['movie']=run(output/'movie',prefix.encode()+(ROOT/'tests/runtime_vxa_movie.rb').read_bytes(),dll=args.dll)
  finally:stop.set();observer.join()
  assert observed['max_frame_colors']>8,observed
  (output/'summary.json').write_text(json.dumps({'passed':True,'scope':'Native playback, visible movie surface colors, timing and error rejection; no acoustic capture or original-frame comparison','video_observation':observed,'fixtures':{p.name:sha(p) for p in fixtures.iterdir()},'runs':reports},indent=2))

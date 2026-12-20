@@ -149,7 +149,7 @@ Q의 퀘스트 10개는 선행 퀘스트 순서대로 마을에서 수락·보�
 
 Windows Rust MSVC x64, VS2022 C++ 도구·SDK, Python 3.12, 빌드된 x86 런타임과 Ruby helper, 이미 변환된 UTF-8 XP 프로젝트가 필요합니다. 먼저 저장소의 `scripts/build_runtime.ps1`로 런타임을 빌드하세요. 새 GUI API가 없는 이전 DLL로는 실행하지 못합니다.
 
-Git에는 서버 DB를 포함하지 않습니다. 빌드·Rust 테스트 전에 배포본의 `server/data/` 또는 별도로 보관한 DB를 로컬 `example/server/data/`에 준비하세요. 필요한 파일은 `server.json`, `maps.json`, `npcs.json`, `items.json`, `growth.json`, `skills.json`, `monsters.json`, `progression.json`, `services.json`, `particles.json`, `world_layouts.json`입니다. Python 검사 중 이 DB에 의존하는 항목은 파일이 없으면 명시적으로 건너뜁니다.
+Git에는 서버 DB를 포함하지 않습니다. DB 없이 Rust 테스트만 하려면 저장소 루트에서 `python -X utf8 -B scripts/test_example_server.py build/example-server-test`를 실행하세요. 개인 데이터가 없는 시험용 DB를 새 폴더에 만들며 로컬 DB는 건드리지 않습니다. 서버를 빌드·실행하려면 배포본의 `server/data/` 또는 별도로 보관한 DB를 로컬 `example/server/data/`에 준비하세요. 필요한 파일은 `server.json`, `maps.json`, `npcs.json`, `items.json`, `growth.json`, `skills.json`, `monsters.json`, `progression.json`, `services.json`, `particles.json`, `world_layouts.json`입니다. Python 검사 중 이 DB에 의존하는 항목은 파일이 없으면 명시적으로 건너뜁니다.
 
 `example/server/data/`·계정·캐릭터·저널·백업, `ClientProfile/`·`Saves/`, Rust `target/`와 배포 `output/`는 `.gitignore`로 제외합니다. DB를 강제로 Git에 추가하지 말고, 정상 종료 또는 복구 완료 후 별도로 백업하세요. 소스·잠금 파일·라이선스·테스트·문서와 자체 제작 포털 이미지만 버전 관리합니다.
 

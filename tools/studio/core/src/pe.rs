@@ -61,14 +61,14 @@ impl<'a> Pe<'a> {
                 if rva - base >= raw_size {
                     return invalid("RVA has no file bytes");
                 }
-                return Ok((raw + rva - base) as usize);
+                return Ok(raw as usize + (rva - base) as usize);
             }
         }
         invalid(format!("Unmapped RVA {rva:x}"))
     }
     fn text(&self, rva: u32) -> Result<String> {
         let start = self.offset(rva)?;
-        let Some(end) = self.data[start..].iter().position(|&byte| byte == 0) else { return invalid("Unterminated PE string") };
+        let Some(end) = self.data.get(start..).and_then(|rest| rest.iter().position(|&byte| byte == 0)) else { return invalid("Unterminated PE string") };
         match std::str::from_utf8(&self.data[start..start + end]) {
             Ok(text) if text.is_ascii() => Ok(text.to_string()),
             _ => invalid("Non-ASCII PE name"),
@@ -97,7 +97,7 @@ impl<'a> Pe<'a> {
                 return invalid("Invalid export ordinal");
             }
             let address = self.u32(self.offset(functions_rva)? + 4 * slot as usize)?;
-            result.push(Export { name, ordinal: ordinal + slot, forwarded: base <= address && address < base + size });
+            result.push(Export { name, ordinal: ordinal.wrapping_add(slot), forwarded: base <= address && (address as u64) < base as u64 + size as u64 });
         }
         result.sort_by_key(|export| export.ordinal);
         Ok(result)
@@ -162,6 +162,11 @@ mod tests {
         let abi = std::fs::read_to_string(root.join("src/runtime/abi.json")).unwrap();
         inspect(&dll, &abi).unwrap();
         assert!(inspect(b"MZ not a pe", &abi).is_err());
+        // Cut-off files are refused; none may read past its end.
+        for length in (0..dll.len()).step_by(dll.len() / 400) {
+            let _ = inspect(&dll[..length], &abi);
+        }
+        assert!(inspect(&dll[..dll.len() / 2], &abi).is_err());
         let exe = std::fs::read(root.join("template-xp/Game.exe")).unwrap();
         assert!(inspect(&exe, &abi).is_err());
     }

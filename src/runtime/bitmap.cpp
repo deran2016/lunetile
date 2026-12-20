@@ -325,6 +325,7 @@ VALUE canvas_text_impl(VALUE self, VALUE text, VALUE font, VALUE spec,bool effec
     Check_Type(text, T_STRING); Check_Type(spec, T_ARRAY);
     if (RARRAY_LEN(spec) != (effects?7:6)) rb_raise(rb_eArgError, "Invalid text descriptor");
     VALUE name = rb_funcall(font, rb_intern("name"), 0);
+    if (RB_TYPE_P(name, T_ARRAY)) name = rb_funcall(font, rb_intern("__face"), 0);
     StringValue(name);
     int size = NUM2INT(rb_funcall(font, rb_intern("size"), 0));
     bool bold = RTEST(rb_funcall(font, rb_intern("bold"), 0)), italic = RTEST(rb_funcall(font, rb_intern("italic"), 0));
@@ -473,7 +474,6 @@ VALUE canvas_hue(VALUE self, VALUE angle) {
 }
 }
 
-#ifdef RGSS_VXA
 static int CALLBACK found_font(const LOGFONTW*,const TEXTMETRICW*,DWORD,LPARAM result) {
     *reinterpret_cast<bool*>(result)=true;return 0;
 }
@@ -490,6 +490,7 @@ static VALUE font_exists(VALUE,VALUE name) {
     ReleaseDC(nullptr,dc);
     return found?Qtrue:Qfalse;
 }
+#ifdef RGSS_VXA
 static VALUE vxa_blur(VALUE object) {
     Canvas* canvas=canvas_get(object);
     const int w=canvas->width,h=canvas->height;
@@ -611,8 +612,8 @@ void init_bitmap() {
 #ifdef RGSS_VXA
     rb_define_method(bitmap_class,"__blur",RUBY_METHOD_FUNC(vxa_blur),0);
     rb_define_method(bitmap_class,"__radial_blur",RUBY_METHOD_FUNC(vxa_radial_blur),2);
-    rb_define_singleton_method(rb_define_class("Font",rb_cObject),"exist?",RUBY_METHOD_FUNC(font_exists),1);
 #endif
+    rb_define_singleton_method(rb_define_class("Font",rb_cObject),"exist?",RUBY_METHOD_FUNC(font_exists),1);
 }
 
 void bitmap_capture_text_methods(){

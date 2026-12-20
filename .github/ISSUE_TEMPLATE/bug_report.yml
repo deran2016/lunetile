@@ -1,0 +1,61 @@
+name: 문제 제보 / Bug report
+description: 게임이 멈추거나 다르게 보이거나 도구가 실패할 때 / A game stops, looks different, or a tool fails
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        보안 문제는 공개 이슈 대신 [SECURITY.md](https://github.com/deran2016/lunetile/blob/main/SECURITY.md)의 방법으로 알려 주세요.
+        게임 원본, 에셋, 원본 RGSS DLL, 개인 세이브는 첨부하지 마세요.
+        Please do not attach game files, assets, the original RGSS DLL or personal saves.
+  - type: dropdown
+    id: target
+    attributes:
+      label: 무엇에서 생겼나요? / Where does it happen?
+      options:
+        - XP 게임 / XP game
+        - VX Ace 게임 / VX Ace game
+        - Lunetile-Tools.exe / lunetile
+        - 빌드나 개발 도구 / Build or development tools
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Lunetile 버전 / Version
+      placeholder: v0.1.0-alpha.19
+    validations:
+      required: true
+  - type: input
+    id: hash
+    attributes:
+      label: DLL SHA-256
+      description: "PowerShell: `Get-FileHash Lunetile.dll` (VX Ace: `LunetileVXA.dll`)"
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 재현 순서 / Steps to reproduce
+      placeholder: |
+        1.
+        2.
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: 기대한 결과와 실제 결과 / Expected and actual result
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: rgssxp.log
+      description: 게임 폴더에 있습니다. 붙여 넣기 전에 개인 정보가 없는지 확인하세요. / In the game folder. Check it for personal information first.
+      render: text
+  - type: textarea
+    id: scripts
+    attributes:
+      label: 추가한 스크립트와 화면 / Custom scripts and screenshots
+      description: 사용한 스크립트 이름이나 배포 주소, 공유할 수 있는 화면 / Script names or links, and screenshots you may share

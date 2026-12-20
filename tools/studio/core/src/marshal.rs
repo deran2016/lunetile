@@ -24,7 +24,7 @@ pub fn integer(value: i64) -> Result<Vec<u8>> {
     }
     if value > 0 {
         let bytes = value.to_le_bytes();
-        let size = ((64 - value.leading_zeros() as usize) + 7) / 8;
+        let size = (64 - value.leading_zeros() as usize).div_ceil(8);
         let mut out = vec![size as u8];
         out.extend_from_slice(&bytes[..size]);
         return Ok(out);

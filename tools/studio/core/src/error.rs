@@ -23,6 +23,10 @@ pub enum Code {
     SyncConflict,
     /// Scripts or data the converter has not reviewed.
     Unreviewed,
+    /// Map, common or troop events contain Ruby code the converter has not reviewed.
+    EventScripts,
+    /// The tool itself failed unexpectedly.
+    Internal,
     /// The bundled Ruby helper failed or is the wrong build.
     Helper,
     /// The runtime DLL or launcher does not match the verified build.

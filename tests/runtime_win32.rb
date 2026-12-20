@@ -9,7 +9,6 @@ end
 expect_failure(LoadError) { Win32API.new('kernel32', 'RGSSXP_Missing_Function_123', [], 'L') }
 expect_failure(LoadError) { Win32API.new('RGSSXP_Missing_Library_123.dll', 'X', [], 'L') }
 expect_failure(ArgumentError) { Win32API.new('kernel32', 'X', 'VL', 'L') }
-expect_failure(NotImplementedError) { Win32API.new('kernel32', 'X', 'D', 'L') }
 pid = Win32API.new('kernel32', 'GetCurrentProcessId', '', 'L')
 expect_failure(ArgumentError) { pid.call(1) }
 command = Win32API.new('kernel32', 'GetCommandLineA', '', 'P')

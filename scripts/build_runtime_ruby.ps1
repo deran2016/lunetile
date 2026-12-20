@@ -1,11 +1,6 @@
 param([Parameter(Mandatory=$true)][string]$BaseRuby)
 $ErrorActionPreference = 'Stop'
-# Windows PowerShell 5 turns native stderr into ErrorRecords even on exit 0.
-function Invoke-Logged([string]$Program, [object[]]$Parameters, [string]$Log) {
-    $ErrorActionPreference = 'Continue'
-    & $Program @Parameters *> $Log
-    if ($LASTEXITCODE -ne 0) { throw "$Program exited $LASTEXITCODE; see $Log" }
-}
+. (Join-Path $PSScriptRoot 'runtime_build_tools.ps1')
 $repo = Split-Path $PSScriptRoot -Parent
 $lock = Get-Content (Join-Path $repo 'src/runtime/ruby.lock.json') -Raw | ConvertFrom-Json
 $deps = Join-Path $repo 'build/runtime-deps'
@@ -39,10 +34,8 @@ try {
         }
     }
     $report.compiler = (Get-Command cl.exe).Source
-    if (!(Test-Path -LiteralPath $archive)) { Invoke-WebRequest -Uri $lock.source_url -OutFile $archive }
-    $digest = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
-    if ($digest -ne $lock.sha256) { throw 'Ruby source SHA-256 mismatch; refusing to build.' }
-    $report.source_sha256 = $digest
+    Get-VerifiedArchive -Uri $lock.source_url -Path $archive -Sha256 $lock.sha256
+    $report.source_sha256 = $lock.sha256
     if (!(Test-Path -LiteralPath $source)) {
         New-Item -ItemType Directory -Path $source | Out-Null
         & tar.exe -xzf $archive -C $source --strip-components=1

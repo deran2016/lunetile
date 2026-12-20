@@ -3,7 +3,7 @@
 use crate::error::{Code, Error, Result};
 use crate::ini::{read_project_ini, Ini, TextEncoding};
 use crate::marshal::{self, Entry};
-use crate::project::{is_relative_to, path_text, posix, resolve, sha256_file, walk, TempDir};
+use crate::project::{is_relative_to, path_text, posix, resolve, sha256_file, walk, Item, TempDir};
 use crate::resources::{self, sha256, Toolkit};
 use crate::rgssad::{self, Archive};
 use crate::{pe, ruby, transform};
@@ -15,8 +15,10 @@ pub const ORIGINAL_EXE: &str = "0ed9b5139edb0ad0f0f4b5b88dd0265ddbf56d36d6f173d6
 pub const ORIGINAL_DLL: &str = "7b6acb5e2c245b8cfda77fced2cc0e94108384cd1b9ffc8510e7304fcb9feb6c";
 
 const CHECKER: &str = r##"load ARGV.shift
+# A folder stands for every .rb file in it: hundreds of paths do not fit on a Windows command line.
+paths = ARGV.flat_map { |path| File.directory?(path) ? Dir.children(path).grep(/\.rb\z/).sort.map { |name| File.join(path, name) } : [path] }
 repaired = []
-ARGV.each do |path|
+paths.each do |path|
   source = File.binread(path).force_encoding(Encoding::UTF_8)
   next unless (error = RGSSXP::LegacySyntax.compile(source, path))
   result = RGSSXP::LegacySyntax.repair(source, path, error)
@@ -24,7 +26,7 @@ ARGV.each do |path|
   repaired << "#{File.basename(path)}: runtime repairs Ruby 1.8 call syntax on lines #{result[1].map { |edit| edit[:line] }.join(', ')}"
 end
 puts repaired
-puts "#{ARGV.size} scripts compile"
+puts "#{paths.size} scripts compile"
 "##;
 
 fn unsupported(message: impl Into<String>) -> Error {
@@ -110,26 +112,26 @@ pub fn syntax_check(entries: &[Entry], replacements: &BTreeMap<usize, Vec<u8>>, 
     ruby::check(ruby_exe)?;
     let source_dir = directory.join("migration/sources");
     std::fs::create_dir_all(&source_dir)?;
-    let mut paths = Vec::new();
     for (index, entry) in entries.iter().enumerate() {
         let path = source_dir.join(format!("{index:03}.rb"));
         match replacements.get(&index) {
             Some(data) => std::fs::write(&path, data)?,
             None => std::fs::write(&path, entry.source()?)?,
         }
-        paths.push(path_text(&path));
     }
-    // sorted(glob('*.rb')): name order, so 1000.rb sorts before 101.rb as in Python.
-    paths.sort_by_key(|path| path.to_lowercase());
-    let mut arguments = vec!["-e".to_string(), CHECKER.to_string(), path_text(compat)];
-    arguments.extend(paths);
-    let output = ruby::run(ruby_exe, &arguments)?;
+    let output = ruby::run(ruby_exe, ["-e".to_string(), CHECKER.to_string(), path_text(compat), path_text(&source_dir)])?;
     let (stdout, stderr) = (pipe_text(&output.stdout), pipe_text(&output.stderr));
     write_text(&directory.join("migration/syntax-check.txt"), &(stdout + &stderr))?;
     if !output.status.success() {
         return Err(Error::new(Code::Unreviewed, format!("Ruby 4 syntax check failed: {stderr}")));
     }
     Ok(())
+}
+
+/// Data/Scripts.rxdata and script backups such as Scripts_backup.rxdata hold no game data.
+fn script_archive(name: &str) -> bool {
+    let name = name.to_lowercase();
+    name.starts_with("scripts") && name.ends_with(".rxdata")
 }
 
 fn inspect_data(source: &Path, archive: Option<&Archive>, ruby_exe: &Path, staging: &Path, project: &Path, data_encoding: Option<TextEncoding>) -> Result<Value> {
@@ -139,10 +141,12 @@ fn inspect_data(source: &Path, archive: Option<&Archive>, ruby_exe: &Path, stagi
     match archive {
         Some(archive) => {
             for name in archive.entries.keys() {
-                if name.starts_with(b"data/") && name.ends_with(b".rxdata") && name != b"data/scripts.rxdata" {
+                if name.starts_with(b"data/") && name.ends_with(b".rxdata") {
                     let file = name.rsplit(|byte| *byte == b'/').next().unwrap();
                     let file = String::from_utf8(file.to_vec()).map_err(|_| Error::new(Code::InvalidData, "Archive data name is not UTF-8"))?;
-                    files.push((file, archive.read(name)?));
+                    if !script_archive(&file) {
+                        files.push((file, archive.read(name)?));
+                    }
                 }
             }
         }
@@ -151,7 +155,7 @@ fn inspect_data(source: &Path, archive: Option<&Archive>, ruby_exe: &Path, stagi
                 for entry in listing {
                     let entry = entry?;
                     let name = entry.file_name().to_string_lossy().to_string();
-                    if name.to_lowercase().ends_with(".rxdata") && name != "Scripts.rxdata" && entry.file_type()?.is_file() {
+                    if name.to_lowercase().ends_with(".rxdata") && !script_archive(&name) && entry.file_type()?.is_file() {
                         files.push((name, std::fs::read(entry.path())?));
                     }
                 }
@@ -171,7 +175,14 @@ fn inspect_data(source: &Path, archive: Option<&Archive>, ruby_exe: &Path, stagi
     let (stdout, stderr) = (pipe_text(&output.stdout), pipe_text(&output.stderr));
     write_text(&project.join("migration/data-inspection.txt"), &(stdout + &stderr))?;
     if !output.status.success() {
-        return Err(Error::new(Code::Encoding, format!("Project data inspection failed: {stderr}")));
+        let code = if stderr.contains("unreviewed Ruby code") {
+            Code::EventScripts
+        } else if stderr.contains("EncodingError") || stderr.contains("Encoding::") {
+            Code::Encoding
+        } else {
+            Code::InvalidData
+        };
+        return Err(Error::new(code, format!("Project data inspection failed: {stderr}")));
     }
     let mut records = Vec::new();
     for row in marshal::read_string_rows(&std::fs::read(&changes)?)? {
@@ -244,6 +255,44 @@ fn canonical_sections(ini: &mut Ini, sections: &[&str]) -> Result<()> {
     Ok(())
 }
 
+/// The launcher must be the verified original.
+fn check_launcher(source: &Path) -> Result<()> {
+    if sha256_file(&source.join("Game.exe"))? != ORIGINAL_EXE {
+        return Err(Error::new(Code::Runtime, "Game.exe does not match the verified original launcher ABI"));
+    }
+    Ok(())
+}
+
+fn skipped(parts: &[String]) -> bool {
+    parts.iter().any(|part| part == ".git" || part == "migration")
+}
+
+/// Project files in copy order; links and an existing Saves folder are refused.
+fn check_files(source: &Path) -> Result<Vec<Item>> {
+    let items = walk(source)?;
+    if let Some(link) = items.iter().find(|item| item.is_link) {
+        return Err(Error::new(Code::Links, format!("Project links require explicit review: {}", path_text(&link.relative))));
+    }
+    if items.iter().any(|item| item.is_file && !skipped(&item.parts()) && item.relative.components().count() > 1 && item.parts()[0].to_lowercase() == "saves") {
+        return Err(unsupported("Existing Saves/ directory requires explicit review; refusing to mix engine save formats"));
+    }
+    Ok(items)
+}
+
+/// Everything `migrate` would refuse before it looks at scripts and data, so a check can report it first.
+pub fn preflight(source: &Path, output: &Path) -> Result<()> {
+    check_launcher(source)?;
+    check_files(source)?;
+    let parent = output.parent().unwrap_or(Path::new("."));
+    TempDir::new_in(parent, ".lunetile-write-test-").map_err(|error| Error::new(Code::Io, format!("Cannot write to {}: {}", path_text(parent), error.message)))?;
+    Ok(())
+}
+
+/// Whether this folder is a `migrate` result, even after RPG Maker XP reset its Game.ini.
+pub fn is_converted(project: &Path) -> bool {
+    std::fs::read(project.join("migration/manifest.json")).ok().and_then(|raw| serde_json::from_slice::<Value>(&raw).ok()).is_some_and(|manifest| manifest["format"] == "RGSSXP migration 1")
+}
+
 pub fn migrate(source: &Path, output: &Path, options: &Options) -> Result<Value> {
     match detect_engine(source, None, options.ini_encoding)? {
         Engine::Vxa => return Err(unsupported("RPG Maker VX Ace projects are not supported by this tool yet")),
@@ -275,9 +324,7 @@ pub fn migrate(source: &Path, output: &Path, options: &Options) -> Result<Value>
     if is_relative_to(&output, &source) || is_relative_to(&source, &output) {
         return Err(Error::new(Code::Usage, "Source and output must be separate directory trees"));
     }
-    if sha256_file(&source.join("Game.exe"))? != ORIGINAL_EXE {
-        return Err(Error::new(Code::Runtime, "Game.exe does not match the verified original launcher ABI"));
-    }
+    check_launcher(&source)?;
     let dll_bytes = if dll.is_file() { std::fs::read(&dll)? } else { Vec::new() };
     if dll_bytes.is_empty() || sha256(&dll_bytes) == ORIGINAL_DLL {
         return Err(Error::new(Code::Runtime, "Independently built runtime DLL is required"));
@@ -297,10 +344,7 @@ pub fn migrate(source: &Path, output: &Path, options: &Options) -> Result<Value>
     let entries = marshal::read(&raw)?;
     let transformed = transform::transform(&entries, options.widescreen, options.high_refresh, options.custom_scripts)?;
     let converted = marshal::write(&entries, &transformed.replacements)?;
-    let items = walk(&source)?;
-    if let Some(link) = items.iter().find(|item| item.is_link) {
-        return Err(Error::new(Code::Links, format!("Project links require explicit review: {}", path_text(&link.relative))));
-    }
+    let items = check_files(&source)?;
     let custom = options.custom_scripts;
     let mut manifest = Map::new();
     let explicit_utf8 = options.data_encoding == Some(TextEncoding::Utf8);
@@ -338,8 +382,8 @@ pub fn migrate(source: &Path, output: &Path, options: &Options) -> Result<Value>
     std::fs::create_dir(&project)?;
     let (mut files, mut removed, mut saves) = (Vec::new(), Vec::new(), Vec::new());
     for item in &items {
-        let parts: Vec<String> = item.relative.components().map(|part| part.as_os_str().to_string_lossy().to_string()).collect();
-        if parts.iter().any(|part| part == ".git" || part == "migration") || !item.is_file {
+        let parts = item.parts();
+        if skipped(&parts) || !item.is_file {
             continue;
         }
         let path = source.join(&item.relative);
@@ -349,9 +393,6 @@ pub fn migrate(source: &Path, output: &Path, options: &Options) -> Result<Value>
         if ["rgss104e.dll", "lunetile.dll", "rgssframepacing.dll"].contains(&name.to_lowercase().as_str()) || record["sha256"] == ORIGINAL_DLL {
             removed.push(record);
             continue;
-        }
-        if parts[0].to_lowercase() == "saves" {
-            return Err(unsupported("Existing Saves/ directory requires explicit review; refusing to mix engine save formats"));
         }
         let mut destination = project.join(&item.relative);
         if parts.len() == 1 && ["Save1.rxdata", "Save2.rxdata", "Save3.rxdata", "Save4.rxdata"].contains(&name.as_str()) {

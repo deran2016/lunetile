@@ -241,3 +241,61 @@ module RGSSXP
     end
   end
 end
+
+module RGSSXP
+  # Text of an uncaught script error, worded like the original message box.
+  def self.error_text(error)
+    place = error.backtrace_locations.to_a.map { |location| [location.path, location.lineno] }.find { |path, _| path =~ /\A\d+:/ }
+    place = [error.path, error.message[/:(\d+): /, 1]] if error.is_a?(SyntaxError) && error.path
+    head = place ? "Script '#{place[0].sub(/\A\d+:/, '')}' line #{place[1]}: #{error.class} occurred." : "#{error.class} occurred."
+    "#{head}\n\n#{error.message.to_s.scrub[0, 1000]}"
+  end
+
+  # Ruby 1.8 Kernel#print text: nil prints as "nil" and arrays print their joined elements.
+  def self.print_text(value)
+    case value
+    when nil then 'nil'
+    when Array then value.flatten.join
+    else value.to_s
+    end
+  end
+
+  def self.dialog(text)
+    text = text.dup.force_encoding(Encoding::UTF_8) if text.encoding == Encoding::BINARY
+    __dialog(text.encode(Encoding::UTF_8, invalid: :replace, undef: :replace).scrub)
+    Graphics.frame_reset
+    nil
+  end
+
+  # Names removed from Ruby whose meaning has not changed. str[n], ?x and Object#type did change, so they stay as Ruby 4 defines them.
+  def self.restore_legacy_names(rgss1)
+    {Fixnum: Integer, Bignum: Integer, TRUE: true, FALSE: false, NIL: nil}.each do |name, value|
+      Object.const_set(name, value) unless Object.const_defined?(name, false)
+    end
+    [File, FileTest, Dir].each do |owner|
+      owner.singleton_class.class_eval { alias_method :exists?, :exist? unless method_defined?(:exists?) }
+    end
+    Hash.class_eval { alias_method :index, :key unless method_defined?(:index) }
+    return unless rgss1
+    Array.class_eval do
+      define_method(:nitems) { count { |item| !item.nil? } } unless method_defined?(:nitems)
+    end
+    String.class_eval do
+      unless method_defined?(:each)
+        def each(separator = $/, &block)
+          block ? each_line(separator, &block) : enum_for(:each, separator)
+        end
+      end
+    end
+    Kernel.module_eval do
+      def print(*values)
+        values = [nil] if values.empty?
+        RGSSXP.dialog(values.map { |value| RGSSXP.print_text(value) }.join)
+      end
+      def p(*values)
+        RGSSXP.dialog(values.map(&:inspect).join("\n")) unless values.empty?
+      end
+      private :print, :p
+    end
+  end
+end

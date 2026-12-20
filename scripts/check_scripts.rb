@@ -1,5 +1,7 @@
 # Static Ruby 1.8 -> Ruby 4 and Lunetile profile checks for RGSS scripts.
-# Usage: rgssxp-ruby.exe --disable-gems check_scripts.rb script_compat.rb [stock:]NNN.rb ...
+# Usage: rgssxp-ruby.exe --disable-gems check_scripts.rb script_compat.rb [stock:]NNN.rb ... | @LIST
+# @LIST names a UTF-8 file with one argument per line, relative to its folder; a Windows command line
+# does not hold hundreds of paths.
 # A "stock:" prefix marks an edited stock script: its method definitions are not
 # reported as overrides and its frame counters as 120Hz risks. Findings go to stdout as file<TAB>line<TAB>level<TAB>code<TAB>message.
 load ARGV.shift
@@ -115,7 +117,7 @@ class Checker
     when :CONST, :COLON3
       name = node.children.last
       if %i[Fixnum Bignum].include?(name)
-        report(node.first_lineno, 'error', 'removed-constant', "#{name} was removed in Ruby 3.2; use Integer")
+        report(node.first_lineno, 'info', 'removed-constant', "#{name} was removed in Ruby 3.2; the Lunetile runtime keeps it as another name for Integer")
       end
     when :GVAR, :GASGN
       if node.children[0] == :$KCODE
@@ -151,7 +153,14 @@ class Checker
 end
 
 checker = Checker.new
-ARGV.each do |argument|
+arguments = ARGV.flat_map do |argument|
+  next [argument] unless argument.start_with?('@')
+  list = argument.delete_prefix('@')
+  File.readlines(list, chomp: true, encoding: 'UTF-8').map do |line|
+    "#{'stock:' if line.start_with?('stock:')}#{File.join(File.dirname(list), line.delete_prefix('stock:'))}"
+  end
+end
+arguments.each do |argument|
   stock = argument.start_with?('stock:')
   checker.check(stock ? argument.delete_prefix('stock:') : argument, stock)
 end

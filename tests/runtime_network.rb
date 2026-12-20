@@ -186,7 +186,7 @@ end
 end
 probe.idle
 
-rates = Graphics.logic_rate == 120 ? [40, 60, 120] : [40]
+rates = Graphics.logic_rate == 120 ? [40, 60, 120] : [Graphics.logic_rate]
 rates.each do |rate|
   Graphics.render_rate = rate if Graphics.logic_rate == 120
   started = probe.now

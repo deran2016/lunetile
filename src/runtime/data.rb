@@ -42,6 +42,12 @@ def load_data(filename)
 end
 
 def save_data(object, filename)
-  File.binwrite(filename, Marshal.dump(object))
+  bytes = Marshal.dump(object)
+  begin
+    Lunetile::SaveFiles.replace_bytes(File.path(filename), bytes)
+  rescue Errno::EACCES
+    # Windows cannot replace a file that a script still holds open; writing into it works as before.
+    File.binwrite(filename, bytes)
+  end
   nil
 end

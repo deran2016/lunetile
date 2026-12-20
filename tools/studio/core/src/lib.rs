@@ -12,4 +12,5 @@ pub mod transform;
 pub mod rgssad;
 pub mod ruby;
 pub mod sync;
+pub mod update;
 pub mod zipfile;

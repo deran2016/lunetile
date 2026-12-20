@@ -181,10 +181,15 @@ fn replace_file(source: &Path, target: &Path) -> io::Result<()> {
     extern "system" { fn MoveFileExW(from: *const u16, to: *const u16, flags: u32) -> i32; }
     let source: Vec<u16> = source.as_os_str().encode_wide().chain(Some(0)).collect();
     let target: Vec<u16> = target.as_os_str().encode_wide().chain(Some(0)).collect();
-    if unsafe { MoveFileExW(source.as_ptr(), target.as_ptr(), 1 | 8) } == 0 {
-        return Err(io::Error::last_os_error());
+    let mut delay = 1;
+    loop {
+        if unsafe { MoveFileExW(source.as_ptr(), target.as_ptr(), 1 | 8) } != 0 { return Ok(()); }
+        let error = io::Error::last_os_error();
+        // Antivirus and indexers open new files for a moment (access denied, sharing violation); wait about half a second in all.
+        if !matches!(error.raw_os_error(), Some(5 | 32)) || delay > 256 { return Err(error); }
+        std::thread::sleep(std::time::Duration::from_millis(delay));
+        delay *= 2;
     }
-    Ok(())
 }
 
 #[cfg(not(windows))]
@@ -519,4 +524,31 @@ pub fn write_frame(writer: &mut impl Write, value: &Value) -> Result<()> {
     writer.write_all(&(bytes.len() as u32).to_be_bytes())?;
     writer.write_all(&bytes)?;
     Ok(())
+}
+
+#[cfg(all(test, windows))]
+mod replace_tests {
+    use super::*;
+    use std::{os::windows::fs::OpenOptionsExt, thread, time::Duration};
+
+    #[test]
+    fn replacement_waits_for_a_short_lock_and_reports_a_lasting_one() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/test-data").join(format!("replace-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        let (source, target) = (root.join("new"), root.join("live"));
+        fs::write(&source, b"new").unwrap();
+        fs::write(&target, b"old").unwrap();
+        // Readable by others, but neither writable nor replaceable while open.
+        let lock = || OpenOptions::new().read(true).share_mode(1).open(&target).unwrap();
+        let held = lock();
+        assert!(replace_file(&source, &target).is_err());
+        assert_eq!(fs::read(&target).unwrap(), b"old");
+        drop(held);
+        let held = lock();
+        let release = thread::spawn(move || { thread::sleep(Duration::from_millis(60)); drop(held); });
+        replace_file(&source, &target).unwrap();
+        release.join().unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"new");
+        fs::remove_dir_all(root).unwrap();
+    }
 }

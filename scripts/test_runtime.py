@@ -85,6 +85,14 @@ def run(exe,dll,out,mode,source,expect_error=False,data=None,import_save=None,ar
   assert result['complete'].endswith(flags),result
  return result
 
+def compat(exe,dll,out,reports):
+ """Recorded original behaviour, dialogs, safe saves and audio that must not stop a game."""
+ source=(ROOT/'tests/rgss_compat_reference.rb').read_bytes()
+ reports.append(run(exe,dll,out/'reference','',source+b"\nFile.write('runtime-complete.txt','compat,false,false')"))
+ assert (out/'reference/compat-reference.txt').read_text()==(ROOT/'tests/runtime_compat_expected.txt').read_text()
+ reports.append(run(exe,dll,out/'behaviour','',(ROOT/'tests/runtime_compat.rb').read_bytes()))
+ reports.append(run(exe,dll,out/'audio','',(ROOT/'tests/runtime_audio_tolerance.rb').read_bytes()))
+
 def main():
  ap=argparse.ArgumentParser();ap.add_argument('exe',type=Path);ap.add_argument('dll',type=Path);ap.add_argument('output',type=Path)
  args=ap.parse_args();exe,dll,out=args.exe.resolve(),args.dll.resolve(),args.output.resolve()
@@ -133,6 +141,7 @@ def main():
   records[name]=ast.literal_eval(value.replace('nil','None').replace('false','False').replace('true','True'))
  expected=json.loads((ROOT/'tests/runtime_types_expected.json').read_text())
  assert records==expected,{'expected':expected,'actual':records}
+ compat(exe,dll,out/'compat',reports)
  reports.append(run(exe,dll,out/'ruby-error','',b'sleep 0.25; 1/0',True))
  reports.append(run(exe,dll,out/'ruby-exit','',b"at_exit { File.write('runtime-complete.txt','exit,false,false') }; sleep 0.25; exit"))
  (out/'summary.json').write_text(json.dumps(reports,indent=2))

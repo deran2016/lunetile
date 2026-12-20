@@ -46,7 +46,7 @@ def package(runtime,verification,output):
   (project/'README.txt').write_text(
    'Lunetile browser demo - '+engine+'\n\n'
    'ZIP을 새 폴더에 풀고 Game.exe를 실행하세요. 인터넷 연결과 RTP 없이 로컬 HTML을 표시합니다.\n'
-   '필수: Windows 11 x64, Visual C++ x86 런타임, Microsoft Edge WebView2 Evergreen Runtime. 자동 설치하지 않습니다.\n'
+   '필수: Windows 11 x64, Microsoft Edge WebView2 Evergreen Runtime. 자동 설치하지 않습니다.\n'
    'WebView2가 없으면 게임은 계속 실행하며 설치 후 예제를 다시 실행하세요.\n'
    '브라우저 우측 상단 × 또는 포커스 중 Esc로 닫습니다. Enter/Z로 다시 열고 패널 바깥을 클릭하면 게임을 조작합니다.\n'
    '방향키로 노란 상자가 움직입니다. 브라우저 입력 중에는 멈추지만 위의 진행 틱은 계속 증가합니다.\n'

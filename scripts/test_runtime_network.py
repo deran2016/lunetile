@@ -2,6 +2,7 @@
 import argparse,contextlib,gzip,http.server,json,os,socket,socketserver,ssl,subprocess,threading,time
 from pathlib import Path
 from test_runtime import ROOT,run
+from test_runtime_vxa import run as run_vxa
 
 class HTTPHandler(http.server.BaseHTTPRequestHandler):
  protocol_version='HTTP/1.1'
@@ -88,7 +89,8 @@ def fixtures(certificates):
   for server in servers:server.shutdown();server.server_close()
   for thread in threads:thread.join(timeout=2)
 
-def verify(output,dll,exe,profiles=('stock120',None)):
+def verify(output,dlls,exe,profiles=('stock120',None)):
+ """dlls maps 'xp' and 'vxa' to the runtime each launcher loads."""
  output.mkdir(parents=True,exist_ok=False)
  certificates=output/'certificates'
  script=ROOT/'scripts/test_network_certificates.ps1'
@@ -103,9 +105,11 @@ def verify(output,dll,exe,profiles=('stock120',None)):
   with fixtures(certificates) as ports:
    setup=('NETWORK_PORTS = '+repr(ports).replace("'",'"').replace(': ', ' => ')+'\nNETWORK_TRUSTED_TLS = '+str(trusted).lower()+'\n').encode()
    source=setup+(ROOT/'tests/runtime_network.rb').read_bytes()
-   for profile in profiles:
-    folder=output/('logic120' if profile else 'logic40')
-    try:result=run(exe,dll,folder,'',source,timeout=100,screen_size=(1280,720) if profile else (640,480),timing_profile=profile)
+   for engine,dll,profile in [(engine,dll,profile) for engine,dll in dlls.items() for profile in profiles]:
+    folder=output/(('vxa-' if engine=='vxa' else '')+('logic120' if profile else 'logic40' if engine=='xp' else 'logic60'))
+    try:
+     if engine=='vxa':result=run_vxa(folder,source,dll=dll,timeout=100,high=bool(profile),wide=bool(profile))
+     else:result=run(exe,dll,folder,'',source,timeout=100,screen_size=(1280,720) if profile else (640,480),timing_profile=profile)
     except AssertionError as error:
      if error.args and isinstance(error.args[0],dict):raise RuntimeError(error.args[0].get('log','Launcher failed')) from None
      raise
@@ -113,7 +117,7 @@ def verify(output,dll,exe,profiles=('stock120',None)):
     finalized=json.loads((folder/'network-finalized.json').read_text())
     assert finalized==[0,0],finalized
     assert 'LUNETILE-TEST-SECRET' not in result['log']
-    report['runs'].append({'dll_sha256':result['runtime_sha256'],'profile':profile,'assertions':assertions,'finalized':finalized})
+    report['runs'].append({'engine':engine,'dll_sha256':result['runtime_sha256'],'profile':profile,'assertions':assertions,'finalized':finalized})
   report['passed']=True
  finally:
   if trusted:cert('Remove')
@@ -122,8 +126,9 @@ def verify(output,dll,exe,profiles=('stock120',None)):
 
 if __name__=='__main__':
  parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('output',type=Path)
- parser.add_argument('--dll',type=Path,default=ROOT/'build/runtime-native/bin/Release/Lunetile.dll')
+ parser.add_argument('--dll-dir',type=Path,default=ROOT/'build/runtime-native/bin/Release')
+ parser.add_argument('--engines',nargs='+',choices=['xp','vxa'],default=['xp','vxa'])
  parser.add_argument('--high-only',action='store_true',help='Quick stock120 protocol check; full default retains legacy logic')
  parser.add_argument('--exe',type=Path,default=ROOT/'template-xp/Game.exe')
- args=parser.parse_args();result=verify(args.output.resolve(),args.dll.resolve(),args.exe.resolve(),profiles=('stock120',) if args.high_only else ('stock120',None))
+ args=parser.parse_args();result=verify(args.output.resolve(),{engine:args.dll_dir.resolve()/{'xp':'Lunetile.dll','vxa':'LunetileVXA.dll'}[engine] for engine in args.engines},args.exe.resolve(),profiles=('stock120',) if args.high_only else ('stock120',None))
  print('REST/TCP/TLS actual-launcher fixture tests PASS; trusted TLS success tested='+str(result['trusted_tls_test']))

@@ -71,8 +71,9 @@ def package(source,runtime,output,diagnostics):
   (diagnostic_files/'migration').mkdir()
   shutil.copy2(converted/'migration/manifest.json',diagnostic_files/'migration/manifest.json')
   shutil.copy2(converted/'migration/stock-performance.rb',diagnostic_files/'migration/stock-performance.rb')
-  for name in ('artifact.json','verification.json','ruby.lock.json','dependencies.lock.json','ruby-msvc32-size-fetch-add.patch'):
+  for name in ('artifact.json','verification.json','ruby.lock.json','dependencies.lock.json'):
    shutil.copy2(runtime/name,diagnostic_files/name)
+  for path in sorted(runtime.glob('ruby-*.patch')):shutil.copy2(path,diagnostic_files/path.name)
   shutil.copy2(runtime/'LICENSE',game/'LICENSE')
   shutil.copytree(runtime/'licenses',game/'licenses')
   (game/'README.txt').write_text(
@@ -81,7 +82,7 @@ def package(source,runtime,output,diagnostics):
    '엔진: Lunetile.dll (Game.ini의 Library 설정으로 선택). 원본 RGSS DLL은 포함하지 않습니다.\n'
    '타이틀/게임 메뉴의 조작·저장: 키/패드 재설정, 진동, 자동 저장 켜기/끄기와 백업 복구.\n'
    '자동 저장은 수동 슬롯과 분리되며 정상 백업 3개를 유지합니다. 개인 Saves는 배포에 포함하지 않습니다.\n'
-   '필수: Windows 11 x64, Microsoft Visual C++ x86 런타임, RPG Maker XP Standard RTP.\n'
+   '필수: Windows 11 x64, RPG Maker XP Standard RTP.\n'
    '원본 template-xp는 RTP 리소스를 사용합니다. RTP는 이 ZIP에 포함하지 않습니다.\n'
    '영문 Windows에서는 영문 경로에 압축을 푸세요. 기존 실행기는 시스템 ANSI 코드페이지 밖의 경로를 지원하지 않습니다.\n'
    '화면: 1280x720 와이드, 시작 맵 40x23칸. 창 크기 조절/최대화, Alt+Enter 전체 화면.\n'

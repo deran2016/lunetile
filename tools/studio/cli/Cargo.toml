@@ -10,4 +10,4 @@ embed-resource = "=3.0.12"
 
 [dependencies]
 lunetile-core = { path = "../core" }
-serde_json = { version = "=1.0.154", features = ["preserve_order"] }
+serde_json = { version = "=1.0.157", features = ["preserve_order"] }

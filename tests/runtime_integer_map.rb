@@ -46,7 +46,7 @@ verify(frozen.keys == before && !frozen.key?(999), 'Frozen failure corrupted buc
   end
 end
 begin
-  map.merge!(123=>0)
+  map.replace(123=>0)
   raise 'Untracked mutation accepted'
 rescue NotImplementedError
 end

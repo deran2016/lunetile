@@ -240,8 +240,11 @@ def verify(args):
    if args.mode!='quick':
     validator.case(engine+'.save-restart',lambda f,e=engine:save_restart(e,runtime,projects/e,f))
     validator.case(engine+'.lifecycle',lambda f,e=engine:lifecycle(e,runtime,f))
+    if engine=='vxa':
+     for case,script in (('vxa.media','media'),('vxa.movie-lifecycle','lifecycle')):
+      validator.case(case,lambda f,s=script:validator.command(py+[f'scripts/test_runtime_vxa_{s}.py',str(f/'native'),'--dll',str(runtime/'LunetileVXA.dll')],f))
   if 'network' in selected['groups']:
-   validator.case('network',lambda f:validator.command(py+['scripts/test_runtime_network.py',str(f/'native'),'--dll',str(runtime/'Lunetile.dll')]+(['--high-only'] if args.mode=='quick' else []),f))
+   validator.case('network',lambda f:validator.command(py+['scripts/test_runtime_network.py',str(f/'native'),'--dll-dir',str(runtime),'--engines',*selected['engines']]+(['--high-only'] if args.mode=='quick' else []),f))
   if 'browser' in selected['groups']:
    import test_runtime_browser as browser
    if args.mode=='quick':

@@ -22,7 +22,7 @@ def files_hash(root,paths):return {p.relative_to(root).as_posix():digest(p) for 
 
 def build_inputs(root=ROOT):
  paths=list((root/'src/runtime').rglob('*'))+[root/'CMakeLists.txt']
- paths+=list((root/'scripts').glob('*runtime*.ps1'))+[root/'scripts/patch_runtime_ruby.py']
+ paths+=list((root/'scripts').glob('*runtime*.ps1'))+[root/'scripts/patch_runtime_ruby.py',root/'scripts/embed_runtime_json.py']
  paths+=[p for p in (root/'tests').glob('*') if p.suffix in ('.c','.cpp','.h','.def')]
  return files_hash(root,paths)
 
@@ -55,7 +55,10 @@ def selection(paths):
  return dict(engines=sorted(engines),groups=sorted(groups),reason='changed paths' if paths else 'no changes; unit checks only')
 
 def changed_paths(root=ROOT):
- commands=[['git','diff','--name-only','HEAD','-z'],['git','ls-files','--others','--exclude-standard','-z']]
+ """Committed and local changes since the last release tag; everything when no tag is reachable."""
+ tag=subprocess.run(['git','describe','--tags','--abbrev=0','--match','v*'],cwd=root,capture_output=True,text=True)
+ if tag.returncode:return ['*']
+ commands=[['git','diff','--name-only',tag.stdout.strip(),'-z'],['git','ls-files','--others','--exclude-standard','-z']]
  return sorted({p for command in commands for p in subprocess.check_output(command,cwd=root).decode('utf-8').split('\0') if p})
 
 def environment(root=ROOT):
@@ -147,7 +150,7 @@ def expected_cases(report,prepackage=False):
  selected=report['selection'];mode=report['mode'];cases=['python']
  for engine in selected['engines']:
   cases += [engine+'.abi',engine+'.logic',engine+'.comfort']
-  if mode!='quick':cases += [engine+'.core',engine+'.save-restart',engine+'.lifecycle']
+  if mode!='quick':cases += [engine+'.core',engine+'.save-restart',engine+'.lifecycle']+(['vxa.media','vxa.movie-lifecycle'] if engine=='vxa' else [])
   elif 'render' in selected['groups']:cases.append(engine+'.deterministic')
  if 'network' in selected['groups']:cases.append('network')
  if 'browser' in selected['groups']:cases.append('browser.smoke' if mode=='quick' else 'browser.full')

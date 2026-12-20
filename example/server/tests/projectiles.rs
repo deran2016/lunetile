@@ -2,7 +2,7 @@
 use lunetile_mmo_server::*;
 use std::{fs,path::PathBuf,time::{Duration,Instant,SystemTime,UNIX_EPOCH}};
 fn fixture()->(World,String) {
- let root=PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/test-data").join(format!("throw-{}-{}",std::process::id(),SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));fs::create_dir_all(root.join("data")).unwrap();
+ static NEXT:std::sync::atomic::AtomicU64=std::sync::atomic::AtomicU64::new(0);let root=PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/test-data").join(format!("throw-{}-{}-{}",std::process::id(),SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos(),NEXT.fetch_add(1,std::sync::atomic::Ordering::Relaxed)));fs::create_dir_all(root.join("data")).unwrap();
  for name in ["server","maps","items","npcs","growth","skills","monsters","progression","services"] {fs::copy(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!("data/{name}.json")),root.join(format!("data/{name}.json"))).unwrap();}
  let mut w=World::load(&root).unwrap();let id=w.login(Command::Register{protocol:PROTOCOL,name:"투척 검사".into()}).unwrap().0;
  w.progress_command(&id,"learn","grenade").unwrap();w.npcs.clear();for d in w.combat.definitions.values_mut(){d.move_ms=60000;d.attack_ms=60000;}

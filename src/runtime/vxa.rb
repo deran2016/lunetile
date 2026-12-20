@@ -22,8 +22,12 @@ end
 def rgss_stop
   loop { Graphics.update }
 end
-def msgbox(*values); print(*values); end
-def msgbox_p(*values); print(*values.map(&:inspect)); end
+def msgbox(*values)
+  RGSSXP.dialog(values.map { |value| RGSSXP.print_text(value) }.join)
+end
+def msgbox_p(*values)
+  RGSSXP.dialog(values.map(&:inspect).join("\n")) unless values.empty?
+end
 module RGSSXP::Timing
   def self.scale; Graphics.__stock120 ? 2 : 1; end
   def self.settings_path; 'Saves/LunetileVXA/display.ini'; end
