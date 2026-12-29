@@ -11,6 +11,7 @@ struct Canvas {
     RECT changed;
     ID3D11Texture2D* texture;
     ID3D11ShaderResourceView* view;
+    UINT generation;
 };
 Canvas* canvas_get(VALUE object);
 Canvas* canvas_optional(VALUE object);

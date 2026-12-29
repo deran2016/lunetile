@@ -3,11 +3,12 @@
 Lunetile builds `LunetileVXA.dll` separately from the existing XP `Lunetile.dll`.
 Both use the pinned x86 Ruby 4.0.7 runtime and shared native rendering, input and audio code.
 The VXA target loads its own RGSS3 data classes, tilemap, windows, stock-script hooks and ABI.
-Compatibility is limited to the supplied 126 stock scripts; arbitrary plugins and full-game compatibility are not certified.
+Compatibility is verified with the supplied 126 stock scripts. User scripts and Ruby code inside events can be kept on request, but arbitrary plugins and full-game compatibility are not certified.
 
 ## Convert a project
 
-Run from the repository root after building both DLLs:
+`Lunetile-Tools.exe` and the `lunetile` command line convert, check, edit, update and package VX Ace projects the same way as XP projects (from alpha.20); see [TOOLS.md](TOOLS.md) (Korean).
+The Python converter below is the reference implementation and gives byte-identical output. Run it from the repository root after building both DLLs:
 
 ```powershell
 python -X utf8 -B scripts/inspect_runtime.py build/runtime-native/bin/Release/LunetileVXA.dll --engine vxa
@@ -17,13 +18,22 @@ python -X utf8 -B scripts/migrate_project.py template-vxa build/vxa-wide --engin
 
 Output directories must not exist and must be outside the original project.
 Auto-detection is the default; conflicting project, INI and known-launcher identifiers are rejected.
-The launcher hash, script names/order and every source hash must match the reviewed template.
+The launcher hash and the names, order and source hashes of the 126 stock scripts must match the reviewed template.
 Only Main receives the stock compatibility bootstrap. Untouched Marshal entries, including their encoding metadata and reference numbering, remain byte-for-byte identical.
 
 Plain conversion keeps 544×416 and 60Hz. The flags select 1280×720 and a `stock120` timing profile with 60FPS output by default.
 The original `RGSS301.dll` is excluded. The copied INI selects `Library=LunetileVXA.dll`.
 `.rgss3a` v3 archives are indexed with bounds, path, duplicate and overlap checks; the converted scripts use a separate loose path.
-Project data is inspected before publication; malformed Marshal, ambiguous encoding and unreviewed event Ruby stop conversion.
+Project data is inspected before publication; malformed Marshal and ambiguous encoding stop conversion.
+
+### User scripts and event code
+
+Both are refused by default and kept unchanged with an option:
+
+- `--custom-scripts` keeps scripts placed between `▼ Materials` and `▼ Main Process`. Blank entries and a deleted `( Insert here )` are accepted there. An edited, moved or missing stock script is still refused.
+- `--event-scripts` keeps Ruby code in Script commands (355/655), conditional branches (111), Control Variables (122) and move routes (45). The converter never runs this code. It checks the syntax with Ruby 4 and stops with the map, event, page and command of every place that cannot be loaded.
+
+Both can be combined with `--widescreen` and `--high-refresh`. Only stock scripts are adapted to those profiles, so positions and frame counts in user code can be off. Places that override an adapted method or count frames are listed in `migration/script-report.txt` and `migration/manifest.json`.
 
 New saves use `Saves/LunetileVXA/`; original `SaveNN.rvdata2` files are copied to `Saves/Import/`.
 Existing `Saves/` trees require review instead of silently merging incompatible formats.
@@ -59,6 +69,7 @@ Movie inputs are limited to 128 MiB and 4096 pixels per axis. Other video format
 Focused Python tests cover Marshal metadata/reference preservation, pinned stock validation, conflicting engine identifiers, malformed archives and data, map-cell/event preservation, package filtering and ZIP content verification.
 The map and data tests run the pinned Ruby executable when available; otherwise they report a skip.
 The native harness records current DLL checks in `verification-vxa.json`; XP results and historical evidence do not certify a new VXA build.
+`Tilemap#flash_data` colours, brightness cycle, wrapping and depth, and viewport blending are compared with values recorded from the original `RGSS301.dll`, with a tolerance of 1 and 3 colour steps.
 Passing the harness does not by itself prove a complete gameplay campaign, every stock event, movie playback, visual/audio parity or arbitrary plugin compatibility.
 See [VALIDATION.md](VALIDATION.md) and the generated report for performed checks and remaining limitations.
 

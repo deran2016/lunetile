@@ -38,7 +38,7 @@ powershell -NoProfile -File scripts/build_runtime.ps1 -BaseRuby "BOOTSTRAP_RUBY_
 
 ## Lunetile 도구
 
-Lunetile 도구는 런타임을 빌드한 뒤 만듭니다. 빌드할 때 `build/runtime-native/bin/Release/`의 `Lunetile.dll`·`rgssxp-ruby.exe`를 exe 안에 넣으므로, 런타임을 다시 빌드하면 도구도 다시 빌드하세요.
+Lunetile 도구는 런타임을 빌드한 뒤 만듭니다. 빌드할 때 `build/runtime-native/bin/Release/`의 `Lunetile.dll`·`LunetileVXA.dll`·`rgssxp-ruby.exe`를 exe 안에 넣으므로, 런타임을 다시 빌드하면 도구도 다시 빌드하세요.
 
 ```powershell
 cargo +1.94.0 test --locked --manifest-path tools/studio/Cargo.toml

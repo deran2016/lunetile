@@ -1,5 +1,5 @@
 {
- "_comment": "Exact reviewed stock-script replacements: base runs for every XP migration, widescreen for --widescreen, stock120 for --high-refresh. Shared by scripts/*.py and tools/studio.",
+ "_comment": "Exact reviewed stock-script replacements: base runs for every XP migration, widescreen for --widescreen, stock120 for --high-refresh, event_scripts for --event-scripts. Shared by scripts/*.py and tools/studio.",
  "base": {
   "Game_Battler 1": [
    [
@@ -639,6 +639,26 @@
    [
     "    @command_window.index = @menu_index",
     "    @command_window.height = [@command_window.height, Graphics.height - 256].min\n    @command_window.index = @menu_index"
+   ]
+  ]
+ },
+ "event_scripts": {
+  "Game_Character 2": [
+   [
+    "result = eval(command.parameters[0])",
+    "result = eval(RGSSXP.event_script(command.parameters[0]))"
+   ]
+  ],
+  "Interpreter 3": [
+   [
+    "result = eval(@parameters[1])",
+    "result = eval(RGSSXP.event_script(@parameters[1]))"
+   ]
+  ],
+  "Interpreter 7": [
+   [
+    "result = eval(script)",
+    "result = eval(RGSSXP.event_script(script))"
    ]
   ]
  }

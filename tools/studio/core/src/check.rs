@@ -1,11 +1,12 @@
-//! Report Ruby 4 and Lunetile profile problems in an XP project's scripts before migration
-//! (port of scripts/check_scripts.py). Read-only: the project is never changed.
+//! Report Ruby 4 and Lunetile profile problems in a project's scripts before migration.
+//! Read-only: the project is never changed.
+use crate::engine::Engine;
 use crate::error::{Code, Error, Result};
 use crate::marshal::{self, Entry};
 use crate::project::{path_text, read_scripts, TempDir};
 use crate::resources::{self, sha256};
 use crate::ini::TextEncoding;
-use crate::transform::{self, strip_legacy_pacing};
+use crate::transform::{self, strip_legacy_pacing, Features};
 use crate::{ruby, sync};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -24,9 +25,13 @@ pub enum RubyChoice<'a> {
 }
 
 /// Accepted source hashes per stock name: reviewed originals plus this project's own migration output.
-pub fn stock_hashes(project: &Path) -> Result<(BTreeMap<String, BTreeSet<String>>, bool)> {
+pub fn stock_hashes(engine: Engine, project: &Path) -> Result<(BTreeMap<String, BTreeSet<String>>, bool)> {
     let mut accepted: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    for (name, hash) in transform::baseline().scripts {
+    let baseline = match engine {
+        Engine::Xp => transform::baseline(),
+        Engine::Vxa => transform::vxa_baseline().0,
+    };
+    for (name, hash) in baseline.scripts {
         accepted.entry(name).or_default().insert(hash);
     }
     let manifest = project.join("migration/manifest.json");
@@ -45,15 +50,21 @@ pub fn stock_hashes(project: &Path) -> Result<(BTreeMap<String, BTreeSet<String>
     Ok((accepted, manifest.is_file()))
 }
 
-/// stock, edited-stock, custom or editor-fix per entry.
-pub fn classify(entries: &[Entry], accepted: &BTreeMap<String, BTreeSet<String>>) -> Result<Vec<&'static str>> {
+/// stock, edited-stock, custom or editor-fix per entry. VX Ace headings and separators count as stock.
+pub fn classify(engine: Engine, entries: &[Entry], accepted: &BTreeMap<String, BTreeSet<String>>) -> Result<Vec<&'static str>> {
     let legacy = transform::legacy();
+    let inert = match engine {
+        Engine::Xp => BTreeSet::new(),
+        Engine::Vxa => transform::vxa_baseline().1,
+    };
     let mut kinds = Vec::new();
     for entry in entries {
         let source = entry.source()?;
         let name = String::from_utf8_lossy(&entry.name).to_string();
         let kind = if source.starts_with(EDITOR_FIX) {
             "editor-fix"
+        } else if inert.contains(&sha256(&source)) {
+            "stock"
         } else if let Some(known) = accepted.get(&name) {
             if known.contains(&sha256(&source))
                 || name == "Main" && known.iter().any(|hash| [false, true].iter().any(|separate| strip_legacy_pacing(&String::from_utf8_lossy(&source), hash, &legacy, *separate).is_some_and(|text| !text.is_empty())))
@@ -67,14 +78,23 @@ pub fn classify(entries: &[Entry], accepted: &BTreeMap<String, BTreeSet<String>>
         };
         kinds.push(kind);
     }
+    // A VX Ace user script may share the name of a stock script that is still there.
+    if engine == Engine::Vxa {
+        let intact: BTreeSet<&[u8]> = entries.iter().zip(&kinds).filter(|(_, kind)| **kind == "stock").map(|(entry, _)| entry.name.as_slice()).collect();
+        for (entry, kind) in entries.iter().zip(kinds.iter_mut()) {
+            if *kind == "edited-stock" && intact.contains(entry.name.as_slice()) {
+                *kind = "custom";
+            }
+        }
+    }
     Ok(kinds)
 }
 
-pub fn migration_verdict(entries: &[Entry]) -> String {
-    match transform::transform(entries, false, false, false) {
+pub fn migration_verdict(engine: Engine, entries: &[Entry]) -> String {
+    match transform::transform(engine, entries, Features::default()) {
         Ok(_) => "accepted by lunetile migrate as is".into(),
-        Err(_) => match transform::transform(entries, false, false, true) {
-            Ok(_) => "accepted by lunetile migrate only with --custom-scripts (not combinable with --widescreen/--high-refresh)".into(),
+        Err(_) => match transform::transform(engine, entries, Features { custom_scripts: true, ..Features::default() }) {
+            Ok(_) => "accepted by lunetile migrate only with --custom-scripts".into(),
             Err(error) => format!("rejected by lunetile migrate: {}", error.message),
         },
     }
@@ -90,11 +110,50 @@ fn finding(index: usize, line: usize, level: &str, code: &str, message: &str) ->
     row
 }
 
+/// One row of scripts/check_scripts.rb.
+pub struct Found {
+    pub file: String,
+    pub line: usize,
+    pub level: String,
+    pub code: String,
+    pub message: String,
+}
+
+/// Run the Ruby analyzer for `files`, relative to `directory` (a "stock:" prefix marks edited stock
+/// scripts). `profiles` limits the reported adaptations to the chosen ones.
+pub fn run_analyzer(toolkit: &resources::Toolkit, ruby_exe: &Path, engine: Engine, profiles: Option<&[&str]>, directory: &Path, files: &[String]) -> Result<Vec<Found>> {
+    if files.is_empty() {
+        return Ok(Vec::new());
+    }
+    ruby::check(ruby_exe)?;
+    let list = directory.join("analyze.txt");
+    std::fs::write(&list, files.iter().map(|file| format!("{file}\n")).collect::<String>())?;
+    let mut arguments = vec![path_text(&toolkit.path(ANALYZER)), path_text(&toolkit.path(COMPAT)), engine.traits().analyzer.to_string()];
+    arguments.extend(profiles.map(|profiles| format!("profiles:{}", profiles.join("+"))));
+    arguments.push(format!("@{}", path_text(&list)));
+    let output = ruby::run(ruby_exe, arguments)?;
+    let stdout = String::from_utf8_lossy(&output.stdout).to_string();
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).to_string();
+        return Err(Error::new(Code::Helper, format!("Ruby script analyzer failed: {}", if stderr.is_empty() { stdout.trim() } else { stderr.trim() })));
+    }
+    let mut found = Vec::new();
+    for row in stdout.lines() {
+        let unexpected = || Error::new(Code::Helper, format!("Unexpected analyzer output: {row}"));
+        let [file, line, level, code, message] = row.split('\t').collect::<Vec<_>>()[..] else { return Err(unexpected()) };
+        if !LEVELS.contains(&level) {
+            return Err(unexpected());
+        }
+        found.push(Found { file: file.into(), line: line.parse().map_err(|_| unexpected())?, level: level.into(), code: code.into(), message: message.into() });
+    }
+    Ok(found)
+}
+
 /// Findings from the Ruby 4 analyzer for custom and edited stock scripts.
-pub fn analyze(entries: &[Entry], kinds: &[&str], ruby_path: Option<&Path>) -> Result<Vec<Map<String, Value>>> {
+pub fn analyze(engine: Engine, entries: &[Entry], kinds: &[&str], ruby_path: Option<&Path>) -> Result<Vec<Map<String, Value>>> {
     let mut findings = Vec::new();
     let directory = TempDir::new("lunetile-check-")?;
-    let mut arguments = String::new();
+    let mut files = Vec::new();
     for (index, (entry, kind)) in entries.iter().zip(kinds).enumerate() {
         if *kind != "custom" && *kind != "edited-stock" {
             continue;
@@ -107,9 +166,9 @@ pub fn analyze(entries: &[Entry], kinds: &[&str], ruby_path: Option<&Path>) -> R
         }
         let name = format!("{index:03}.rb");
         std::fs::write(directory.path.join(&name), &source)?;
-        arguments += &format!("{}{name}\n", if *kind == "edited-stock" { "stock:" } else { "" });
+        files.push(format!("{}{name}", if *kind == "edited-stock" { "stock:" } else { "" }));
     }
-    if arguments.is_empty() {
+    if files.is_empty() {
         return Ok(findings);
     }
     // An explicit helper still runs the embedded analyzer scripts.
@@ -118,25 +177,9 @@ pub fn analyze(entries: &[Entry], kinds: &[&str], ruby_path: Option<&Path>) -> R
         Some(path) => path.to_path_buf(),
         None => toolkit.ruby()?,
     };
-    let (analyzer, compat) = (toolkit.path(ANALYZER), toolkit.path(COMPAT));
-    ruby::check(&ruby_exe)?;
-    let list = directory.path.join("scripts.txt");
-    std::fs::write(&list, arguments)?;
-    let output = ruby::run(&ruby_exe, [path_text(&analyzer), path_text(&compat), format!("@{}", path_text(&list))])?;
-    let stdout = String::from_utf8_lossy(&output.stdout).to_string();
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr).to_string();
-        return Err(Error::new(Code::Helper, format!("Ruby script analyzer failed: {}", if stderr.is_empty() { stdout.trim() } else { stderr.trim() })));
-    }
-    for row in stdout.lines() {
-        let parts: Vec<&str> = row.split('\t').collect();
-        let unexpected = || Error::new(Code::Helper, format!("Unexpected analyzer output: {row}"));
-        if parts.len() != 5 || !LEVELS.contains(&parts[2]) {
-            return Err(unexpected());
-        }
-        let index = parts[0].strip_suffix(".rb").unwrap_or(parts[0]).parse().map_err(|_| unexpected())?;
-        let line = parts[1].parse().map_err(|_| unexpected())?;
-        findings.push(finding(index, line, parts[2], parts[3], parts[4]));
+    for row in run_analyzer(&toolkit, &ruby_exe, engine, None, &directory.path, &files)? {
+        let index = row.file.trim_end_matches(".rb").parse().map_err(|_| Error::new(Code::Helper, format!("Unexpected analyzer output: {}", row.file)))?;
+        findings.push(finding(index, row.line, &row.level, &row.code, &row.message));
     }
     Ok(findings)
 }
@@ -144,9 +187,10 @@ pub fn analyze(entries: &[Entry], kinds: &[&str], ruby_path: Option<&Path>) -> R
 pub fn check(target: &Path, ruby_choice: RubyChoice, ini_encoding: Option<TextEncoding>) -> Result<Value> {
     let (path, raw) = read_scripts(target, ini_encoding)?;
     let project = if target.is_dir() { target.to_path_buf() } else { target.parent().and_then(Path::parent).unwrap_or(Path::new("")).to_path_buf() };
+    let engine = Engine::of_scripts(&path);
     let entries = marshal::read(&raw)?;
-    let (accepted, converted) = stock_hashes(&project)?;
-    let kinds = classify(&entries, &accepted)?;
+    let (accepted, converted) = stock_hashes(engine, &project)?;
+    let kinds = classify(engine, &entries, &accepted)?;
     let names: Vec<String> = entries.iter().map(|entry| String::from_utf8_lossy(&entry.name).to_string()).collect();
     let mut findings = Vec::new();
     for (index, kind) in kinds.iter().enumerate() {
@@ -157,8 +201,8 @@ pub fn check(target: &Path, ruby_choice: RubyChoice, ini_encoding: Option<TextEn
     let ruby_checked = !matches!(ruby_choice, RubyChoice::Skip);
     match ruby_choice {
         RubyChoice::Skip => {}
-        RubyChoice::Embedded => findings.extend(analyze(&entries, &kinds, None)?),
-        RubyChoice::Path(path) => findings.extend(analyze(&entries, &kinds, Some(path))?),
+        RubyChoice::Embedded => findings.extend(analyze(engine, &entries, &kinds, None)?),
+        RubyChoice::Path(path) => findings.extend(analyze(engine, &entries, &kinds, Some(path))?),
     }
     for row in &mut findings {
         let index = row["index"].as_u64().unwrap() as usize;
@@ -175,7 +219,7 @@ pub fn check(target: &Path, ruby_choice: RubyChoice, ini_encoding: Option<TextEn
     report.insert("scripts_path".into(), json!(path));
     report.insert("converted".into(), json!(converted));
     report.insert("counts".into(), Value::Object(counts));
-    report.insert("migration".into(), if converted { Value::Null } else { json!(migration_verdict(&entries)) });
+    report.insert("migration".into(), if converted { Value::Null } else { json!(migration_verdict(engine, &entries)) });
     report.insert("ruby_checked".into(), json!(ruby_checked));
     report.insert("findings".into(), Value::Array(findings.into_iter().map(Value::Object).collect()));
     Ok(Value::Object(report))

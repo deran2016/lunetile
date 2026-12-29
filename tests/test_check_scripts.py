@@ -103,4 +103,25 @@ class RubyAnalysisTests(CheckScriptsBase):
   clean=run('check',ROOT/'template-xp')
   self.assertEqual(clean.returncode,0,clean.stderr);self.assertIn('0 errors, 0 warnings, 0 notes',clean.stdout)
 
+class VXATests(CheckScriptsBase):
+ def vxa(self,scripts=(),edit=None):
+  from converted_game import SCRIPTS,project
+  folder=project(self.dir/'vxa','vxa',scripts)
+  if edit:
+   items=[(entry.id,entry.name,zlib.compress(edit[1]) if entry.name==edit[0] else entry.compressed) for entry in read((folder/SCRIPTS['vxa']).read_bytes())]
+   (folder/SCRIPTS['vxa']).write_bytes(build(items))
+  return folder
+ def test_stock_custom_and_edited(self):
+  report=check(ROOT/'template-vxa')
+  self.assertEqual(report['counts'],{'stock':126,'custom':0,'edited-stock':0,'editor-fix':0});self.assertEqual(report['findings'],[])
+  self.assertEqual(report['migration'],'accepted by lunetile migrate as is')
+  report=check(self.vxa([('Mine',b'class Mine; end\n'),('Vocab',b'module Vocab; X = 1; end\n'),('',b'p 1\n')]),ruby=False)
+  self.assertEqual((report['counts']['custom'],report['counts']['edited-stock']),(3,0));self.assertIn('only with --custom-scripts',report['migration'])
+ def test_edited_stock_is_refused(self):
+  report=check(self.vxa(edit=(b'Vocab',b'module Vocab; end\n')),ruby=False)
+  self.assertEqual(report['counts']['edited-stock'],1);self.assertIn('edited stock script',report['migration'])
+ def test_ruby_19_meaning_is_not_questioned(self):
+  report=check(self.vxa([('Mine',b"a = ?a\nb = s[0].chr\nclass Window_Help\n  def initialize(n = 2)\n  end\nend\nif Graphics.frame_count % 60 == 0\nend\n")]))
+  self.assertEqual([(row['line'],row['code']) for row in report['findings']],[(7,'frame-counter')])
+
 if __name__=='__main__':unittest.main()

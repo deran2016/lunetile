@@ -45,13 +45,17 @@ class CustomScriptMigrationTests(unittest.TestCase):
   self.assertIn(len(self.entries)-1,patches)
  def test_default_still_rejects_custom_scripts(self):
   with self.assertRaisesRegex(MigrationError,'--custom-scripts'):transform(self.entries)
- def test_custom_scripts_reject_layout_and_profile_conflicts(self):
+ def test_custom_scripts_reject_layout_conflicts(self):
   with self.assertRaisesRegex(MigrationError,'stay above Main'):transform(self.stock+self.custom,custom_scripts=True)
   with self.assertRaisesRegex(MigrationError,'identity/order'):transform(self.custom+self.stock,custom_scripts=True)
   edited=list(self.entries);edited[0]=entry(self.stock[0].name,self.stock[0].source()+b'\n# edit\n')
   with self.assertRaisesRegex(MigrationError,'unreviewed source'):transform(edited,custom_scripts=True)
-  for options in ({'widescreen':True},{'high_refresh':True}):
-   with self.assertRaisesRegex(MigrationError,'cannot be combined'):transform(self.entries,custom_scripts=True,**options)
+ def test_custom_scripts_keep_stock_adaptations(self):
+  options={'widescreen':True,'high_refresh':True}
+  stock,_=transform(self.stock,**options);patches,manifest=transform(self.entries,custom_scripts=True,**options)
+  main=len(self.stock)-1
+  self.assertEqual({(index if index<main else index+len(self.custom)):text for index,text in stock.items()},patches)
+  self.assertEqual([row['changes'] for row in manifest if row.get('kind')=='custom'],[[],[],[]])
  def test_audit_tables_match_stock_names_and_adapted_methods(self):
   text=COMPAT.read_text(encoding='utf-8')
   stock=ast.literal_eval('['+re.search(r'STOCK_NAMES = \[(.*?)\]\.freeze',text,re.S).group(1)+']')

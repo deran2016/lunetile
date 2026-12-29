@@ -1,4 +1,9 @@
-classes = ['RPG::Map','RPG::MapInfo','RPG::Event','RPG::Event::Page','RPG::Event::Page::Condition','RPG::Event::Page::Graphic','RPG::CommonEvent']
+classes = ['RPG::Map','RPG::MapInfo','RPG::Event','RPG::Event::Page','RPG::Event::Page::Condition','RPG::Event::Page::Graphic','RPG::CommonEvent',
+  'RPG::Actor','RPG::Animation','RPG::Animation::Frame','RPG::Animation::Timing','RPG::Armor',
+  'RPG::AudioFile','RPG::Class','RPG::Class::Learning','RPG::Enemy','RPG::Enemy::Action',
+  'RPG::EventCommand','RPG::Item','RPG::MoveCommand','RPG::MoveRoute','RPG::Skill',
+  'RPG::State','RPG::System','RPG::System::TestBattler','RPG::System::Words','RPG::Tileset',
+  'RPG::Troop','RPG::Troop::Member','RPG::Troop::Page','RPG::Troop::Page::Condition','RPG::Weapon']
 convert = nil
 convert = proc do |value|
   case value

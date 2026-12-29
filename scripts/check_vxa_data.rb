@@ -15,7 +15,7 @@ class Color
   end
 end
 class Tone < Color; end
-def inspect_graph(value,seen)
+def inspect_graph(value,location,seen,list=nil,index=nil)
   return if value.nil? || value == true || value == false || value.is_a?(Numeric) || value.is_a?(Table) || value.is_a?(Color)
   return if seen[value.object_id]
   seen[value.object_id] = true
@@ -25,24 +25,23 @@ def inspect_graph(value,seen)
     value.encode(Encoding::UTF_8) unless value.encoding == Encoding::ASCII_8BIT
     raise EncodingError, 'Ambiguous binary text' if value.encoding == Encoding::ASCII_8BIT && !value.ascii_only?
   when Array
-    value.each { |child| inspect_graph(child,seen) }
+    value.each_with_index { |child,i| inspect_graph(child,"#{location}[#{i}]",seen,value,i) }
   when Hash
-    value.each { |key,child| inspect_graph(key,seen); inspect_graph(child,seen) }
+    value.each { |key,child| inspect_graph(key,"#{location}.key",seen); inspect_graph(child,"#{location}[#{key.inspect}]",seen) }
   else
-    if value.is_a?(RPG::EventCommand) && ([355,655].include?(value.code) || (value.code == 111 && value.parameters[0] == 12) || (value.code == 122 && value.parameters[3] == 4))
-      raise ArgumentError, 'Unreviewed event Ruby code'
-    end
-    raise ArgumentError, 'Unreviewed movement Ruby code' if value.is_a?(RPG::MoveCommand) && value.code == 45
+    find_event_script(value,location,list,index)
     raise TypeError, 'Unexpected project data class' unless value.class.name.start_with?('RPG::')
-    value.instance_variables.each { |field| inspect_graph(value.instance_variable_get(field),seen) }
+    value.instance_variables.each { |field| inspect_graph(value.instance_variable_get(field),"#{location}.#{field}",seen) }
   end
 end
 files = Dir.glob(File.join(ARGV.fetch(0).tr('\\','/'),'*.rvdata2')).sort
 raise ArgumentError, 'No project data files' if files.empty?
 files.each do |path|
   File.open(path,'rb') do |stream|
-    inspect_graph(Marshal.load(stream),{})
+    inspect_graph(Marshal.load(stream),File.basename(path),{})
     raise ArgumentError, 'Trailing project data' unless stream.eof?
   end
 end
-puts "#{files.length} VX Ace data files inspected"
+refuse_event_scripts(ARGV[1])
+write_event_scripts(ARGV[1])
+puts "#{files.length} VX Ace data files inspected#{": #{EVENT_SCRIPTS.size} event scripts kept" if ARGV[1]}"

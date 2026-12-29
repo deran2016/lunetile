@@ -178,6 +178,7 @@ class Tilemap
   def dispose
     @__tile_cache.dispose if @__tile_cache
     @__vxa_shadow.dispose if @__vxa_shadow && !@__vxa_shadow.disposed?
+    @__flash_bitmap.dispose if @__flash_bitmap && !@__flash_bitmap.disposed?
     @__tile_shapes.clear
     @__animated_shapes.clear
     vxa_dispose
@@ -188,7 +189,53 @@ class Tilemap
   def native_table?(value)
     value.instance_of?(Table) && CACHE_TABLE_READERS.all? { |name,original| value.method(name).unbind == original }
   end
+  # Both layers add half of the flash colour after their tiles, so half of it also covers what lies between them.
+  # The brightness changes every 4 updates in a cycle of 32 (tests/rgss3_flash_reference.rb).
   def layers
+    result = tile_layers
+    unless result.empty? || @__flash_data.nil?
+      commands = flash_commands
+      result.each { |layer| layer.commands.concat(commands) }
+    end
+    result
+  end
+  def flash_commands
+    flash, commands = @__flash_data, []
+    width, height = flash.xsize, flash.ysize
+    return commands unless width > 0 && height > 0
+    tail = [[], [0]].find { |rest| flash[0,0,*rest] rescue next } or return commands
+    rect = viewport ? viewport.rect : Rect.new(0,0,Graphics.width,Graphics.height)
+    ox, oy = @__ox + (viewport ? viewport.ox : 0), @__oy + (viewport ? viewport.oy : 0)
+    first_x, first_y = ox.div(32), oy.div(32)
+    columns, rows = (rect.width+31)/32+1, (rect.height+31)/32+1
+    if @__flash_bitmap.nil? || @__flash_bitmap.disposed? || @__flash_bitmap.width < columns*32
+      @__flash_bitmap.dispose if @__flash_bitmap && !@__flash_bitmap.disposed?
+      @__flash_bitmap = Bitmap.new(columns*32,32)
+      @__flash_bitmap.fill_rect(@__flash_bitmap.rect,Color.new(255,255,255))
+    end
+    step = @__updates/4%8
+    opacity = (4+[step,8-step].min)*15
+    # The view starts at a wrapped map position; from there the flash table repeats by its own size.
+    base_x, base_y = first_x%@__map_data.xsize, first_y%@__map_data.ysize
+    colors = {}
+    rows.times do |j|
+      row = (base_y+j)%height
+      start, value = 0, 0
+      # One quad for every run of cells with the same colour.
+      (0..columns).each do |i|
+        cell = i < columns ? flash[(base_x+i)%width,row,*tail] & 0xfff : 0
+        next if cell == value
+        if value != 0
+          color = colors[value] ||= Color.new((value>>8&15)*17,(value>>4&15)*17,(value&15)*17,255)
+          run = (i-start)*32
+          commands << [0,@__flash_bitmap,rect.x+(first_x+start)*32-ox,rect.y+(first_y+j)*32-oy,run,32,0,0,run,32,1.0,1.0,0.0,0,0,opacity,1,color,nil,0,nil,false]
+        end
+        start, value = i, cell
+      end
+    end
+    commands
+  end
+  def tile_layers
     return legacy_layers unless native_table?(@__map_data) && (@__flags.nil? || native_table?(@__flags)) &&
       @__bitmaps.instance_of?(Array) && @__bitmaps.size == 9 && @__bitmaps.all? { |bitmap| bitmap.nil? || bitmap.instance_of?(Bitmap) } &&
       method(:tile_shape).unbind == CACHE_SHAPE && method(:draw_tile).unbind == CACHE_DRAW

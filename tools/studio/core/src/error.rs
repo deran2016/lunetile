@@ -17,7 +17,7 @@ pub enum Code {
     NotConverted,
     /// Text is not valid in the declared or chosen encoding.
     Encoding,
-    /// RPG Maker XP is running and would overwrite the change.
+    /// The RPG Maker editor is running and would overwrite the change.
     EditorRunning,
     /// Two sides changed since the last sync.
     SyncConflict,
@@ -25,6 +25,8 @@ pub enum Code {
     Unreviewed,
     /// Map, common or troop events contain Ruby code the converter has not reviewed.
     EventScripts,
+    /// Ruby code inside events does not load on Ruby 4.
+    EventSyntax,
     /// The tool itself failed unexpectedly.
     Internal,
     /// The bundled Ruby helper failed or is the wrong build.

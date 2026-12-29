@@ -1,27 +1,27 @@
-//! Bring a converted project back to this tool's runtime: replace an older Lunetile.dll and
-//! restore the Game.ini Library key that RPG Maker XP resets when it saves.
+//! Bring a converted project back to this tool's runtime: replace an older Lunetile DLL and
+//! restore the Game.ini Library key that RPG Maker resets when it saves.
+use crate::engine::Engine;
 use crate::error::{Code, Error, Result};
 use crate::ini::{read_project_ini, TextEncoding};
-use crate::migrate::{detect_engine, is_converted, Engine, ORIGINAL_DLL, ORIGINAL_EXE};
+use crate::migrate::{detect_engine, is_converted};
 use crate::pe;
 use crate::project::{atomic_write, json_dump_indent, resolve, sha256_file};
 use crate::resources::{self, sha256};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
-const DLL: &str = "Lunetile.dll";
-
 /// What `update` would change in a converted project.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct State {
-    /// Game.ini no longer selects Lunetile.dll.
+    /// Game.ini no longer selects the Lunetile DLL.
     pub library_reset: bool,
-    /// Lunetile.dll is missing or is not the given build.
+    /// The Lunetile DLL is missing or is not the given build.
     pub outdated: bool,
 }
 
 #[derive(Debug)]
 pub struct Updated {
+    pub engine: Engine,
     pub from: Option<String>,
     pub to: String,
     pub library_restored: bool,
@@ -29,47 +29,46 @@ pub struct Updated {
     pub backup: Option<PathBuf>,
 }
 
-fn library_selected(project: &Path, ini_encoding: Option<TextEncoding>) -> Result<bool> {
+fn library_selected(project: &Path, engine: Engine, ini_encoding: Option<TextEncoding>) -> Result<bool> {
     let path = project.join("Game.ini");
     if !path.is_file() {
         return Ok(false);
     }
     let (ini, _) = read_project_ini(&std::fs::read(path)?, ini_encoding)?;
-    Ok(ini.get_ci("Game", "Library").is_some_and(|library| library.eq_ignore_ascii_case(DLL)))
+    Ok(ini.get_ci("Game", "Library").is_some_and(|library| library.eq_ignore_ascii_case(engine.traits().dll)))
 }
 
-/// None when the folder is not a converted XP project.
-pub fn state(project: &Path, dll: &[u8], ini_encoding: Option<TextEncoding>) -> Result<Option<State>> {
-    let selected = library_selected(project, ini_encoding)?;
+/// None when the folder is not a converted project.
+pub fn state(project: &Path, engine: Engine, dll: &[u8], ini_encoding: Option<TextEncoding>) -> Result<Option<State>> {
+    let selected = library_selected(project, engine, ini_encoding)?;
     if !selected && !is_converted(project) {
         return Ok(None);
     }
-    let current = project.join(DLL);
+    let current = project.join(engine.traits().dll);
     let outdated = !current.is_file() || sha256_file(&current)? != sha256(dll);
     Ok(Some(State { library_reset: !selected, outdated }))
 }
 
 pub fn update(project: &Path, dll: Option<&Path>, ini_encoding: Option<TextEncoding>) -> Result<Updated> {
     let project = resolve(project).map_err(|_| Error::new(Code::UnsupportedProject, "Project folder does not exist"))?;
+    let engine = detect_engine(&project, None, ini_encoding)?;
+    let traits = engine.traits();
     let dll = match dll {
         Some(path) => std::fs::read(path)?,
-        None => resources::bytes(resources::RUNTIME_DLL)?.to_vec(),
+        None => resources::bytes(traits.runtime)?.to_vec(),
     };
     let to = sha256(&dll);
-    if to == ORIGINAL_DLL {
+    if to == engine.original_dll() {
         return Err(Error::new(Code::Runtime, "Independently built runtime DLL is required"));
     }
-    pe::inspect(&dll, resources::text("src/runtime/abi.json"))?;
-    if detect_engine(&project, None, ini_encoding)? != Engine::Xp {
-        return Err(Error::new(Code::UnsupportedProject, "Only converted XP projects are supported"));
-    }
-    let Some(state) = state(&project, &dll, ini_encoding)? else {
+    pe::inspect(&dll, resources::text(traits.abi))?;
+    let Some(state) = state(&project, engine, &dll, ini_encoding)? else {
         return Err(Error::new(Code::NotConverted, "This project is not converted; use lunetile migrate first"));
     };
-    if sha256_file(&project.join("Game.exe"))? != ORIGINAL_EXE {
+    if sha256_file(&project.join("Game.exe"))? != engine.launcher() {
         return Err(Error::new(Code::Runtime, "Game.exe does not match the verified original launcher"));
     }
-    let target = project.join(DLL);
+    let target = project.join(traits.dll);
     let manifest_path = project.join("migration/manifest.json");
     let old = if target.is_file() { Some(std::fs::read(&target)?) } else { None };
     let from = old.as_deref().map(sha256);
@@ -81,7 +80,7 @@ pub fn update(project: &Path, dll: Option<&Path>, ini_encoding: Option<TextEncod
             [index] => ini.sections[index].0.clone(),
             _ => return Err(Error::new(Code::InvalidData, "Game.ini needs exactly one [Game] section")),
         };
-        ini.set(&section, "Library", DLL);
+        ini.set(&section, "Library", traits.dll);
         Some((path, ini.to_utf16()))
     } else {
         None
@@ -101,13 +100,13 @@ pub fn update(project: &Path, dll: Option<&Path>, ini_encoding: Option<TextEncod
     let mut backup = None;
     if state.outdated {
         if let (Some(old), Some(from)) = (&old, &from) {
-            let path = project.join(format!("migration/runtime-backup/Lunetile-{}.dll", &from[..12]));
+            let path = project.join(format!("migration/runtime-backup/{}-{}.dll", traits.dll.trim_end_matches(".dll"), &from[..12]));
             std::fs::create_dir_all(path.parent().expect("nested path"))?;
             atomic_write(&path, old)?;
             backup = Some(path);
         }
         // Windows refuses this while the game runs.
-        atomic_write(&target, &dll).map_err(|error| Error::new(Code::Io, format!("Cannot replace Lunetile.dll; close the game first: {}", error.message)))?;
+        atomic_write(&target, &dll).map_err(|error| Error::new(Code::Io, format!("Cannot replace {}; close the game first: {}", traits.dll, error.message)))?;
         if let Some(manifest) = manifest {
             if let Err(error) = atomic_write(&manifest_path, manifest.as_bytes()) {
                 match &old {
@@ -121,7 +120,7 @@ pub fn update(project: &Path, dll: Option<&Path>, ini_encoding: Option<TextEncod
     if let Some((path, bytes)) = ini {
         atomic_write(&path, &bytes)?;
     }
-    Ok(Updated { from, to, library_restored: state.library_reset, backup })
+    Ok(Updated { engine, from, to, library_restored: state.library_reset, backup })
 }
 
 #[cfg(test)]
@@ -147,7 +146,7 @@ mod tests {
     fn replaces_old_runtime_with_backup_and_manifest() {
         let Some((_dir, root)) = project("Lunetile.dll") else { return };
         let embedded = resources::bytes(resources::RUNTIME_DLL).unwrap();
-        assert_eq!(state(&root, embedded, None).unwrap(), Some(State { library_reset: false, outdated: true }));
+        assert_eq!(state(&root, Engine::Xp, embedded, None).unwrap(), Some(State { library_reset: false, outdated: true }));
         let ini = std::fs::read(root.join("Game.ini")).unwrap();
         let result = update(&root, None, None).unwrap();
         assert_eq!(std::fs::read(root.join("Lunetile.dll")).unwrap(), embedded);

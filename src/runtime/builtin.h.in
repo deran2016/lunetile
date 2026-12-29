@@ -17,7 +17,7 @@ static const char value_types[] = R"RGSSXP(# encoding: UTF-8
 static const char data_types[] = R"RGSSXP(# encoding: UTF-8
 @data_types@
 @data_schema@
-@data_constructors@
+)RGSSXP" R"RGSSXP(@data_constructors@
 @save_support@
 @archive_support@)RGSSXP";
 static const char integer_map_support[] = R"RGSSXP(# encoding: UTF-8

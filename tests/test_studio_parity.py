@@ -1,7 +1,7 @@
 """`lunetile migrate` (tools/studio) must produce the same bytes as scripts/migrate_project.py.
 
-migrate_project.py stays as the reference: the VX Ace path and the runtime verification
-scripts still use it. Build the CLI first; see tests/lunetile_cli.py.
+migrate_project.py and migrate_vxa.py stay as the reference: the runtime verification
+scripts use them. Build the CLI first; see tests/lunetile_cli.py.
 """
 import os,shutil,subprocess,sys,tempfile,unittest,zlib
 from pathlib import Path
@@ -10,6 +10,8 @@ from rgssad_fixture import pack
 sys.path.insert(0,str(ROOT/'scripts'))
 from rxdata import build,read
 from migrate_project import RUNTIME_BIN,rpg_declarations
+from converted_game import project as game
+from test_vxa_migration import pack_v3
 
 TEMPLATE=ROOT/'template-xp'
 RUBY=RUNTIME_BIN/'rgssxp-ruby.exe'
@@ -26,7 +28,7 @@ edit('Map001.rxdata') do |map|
 end
 edit('CommonEvents.rxdata') { |events| events[1].list.unshift(command(355, ['p 3'])) }
 '''
-READY=AVAILABLE and (RUNTIME_BIN/'Lunetile.dll').is_file() and (TEMPLATE/'Data/Scripts.rxdata').is_file()
+READY=AVAILABLE and (RUNTIME_BIN/'Lunetile.dll').is_file() and (RUNTIME_BIN/'LunetileVXA.dll').is_file() and (TEMPLATE/'Data/Scripts.rxdata').is_file()
 
 def tree(root):
  return {path.relative_to(root).as_posix():path.read_bytes() for path in sorted(root.rglob('*')) if path.is_file()}
@@ -68,6 +70,36 @@ class StudioParityTests(unittest.TestCase):
   result=self.rust('migrate',project,self.dir/'rs','--custom-scripts');self.assertEqual(result.returncode,0,result.stderr)
   self.assertSameTree(self.dir/'py',self.dir/'rs')
 
+ def test_vxa_outputs_are_identical(self):
+  for options in ([],['--widescreen','--high-refresh']):
+   with self.subTest(options=options):
+    shutil.rmtree(self.dir/'py',ignore_errors=True);shutil.rmtree(self.dir/'rs',ignore_errors=True)
+    self.migrated_alike(ROOT/'template-vxa',*options)
+
+ def test_kept_user_code_is_reported_identically(self):
+  code={'xp':'class Window_Help\n  def initialize; end\nend\nx = Graphics.frame_count\n# 한글\n','vxa':'class Window_Help\n  def initialize(lines = 2); super; end\nend\nx = Graphics.frame_count\n# 한글\n'}
+  for engine in ('xp','vxa'):
+   for options in ([],['--widescreen','--high-refresh']):
+    with self.subTest(engine=engine,options=options):
+     folder=self.dir/f'{engine}{len(options)}';folder.mkdir()
+     source=game(folder/'source',engine,[('내 스크립트',code[engine].encode())],events=True)
+     for tool,output in ((self.python,'py'),(self.rust,'rs')):
+      result=tool('migrate_project.py' if output=='py' else 'migrate',source,folder/output,'--custom-scripts','--event-scripts',*options);self.assertEqual(result.returncode,0,result.stderr)
+      self.assertEqual('warnings in kept' in result.stdout,bool(options),result.stdout)
+     self.assertSameTree(folder/'py',folder/'rs')
+
+ def test_vxa_refusals_match(self):
+  broken=game(self.dir/'broken','vxa',events=True,first='if true then (')
+  events=game(self.dir/'events','vxa',events=True)
+  mine=game(self.dir/'mine','vxa',[('Mine',b'class Mine; end')])
+  links=self.dir/'saves';shutil.copytree(ROOT/'template-vxa',links);(links/'Saves').mkdir();(links/'Saves/x.txt').write_text('x')
+  launcher=self.dir/'launcher';shutil.copytree(ROOT/'template-vxa',launcher);(launcher/'Game.exe').write_bytes(b'MZ')
+  for index,(source,options) in enumerate([(broken,['--event-scripts']),(events,[]),(mine,[]),(links,[]),(launcher,[]),(ROOT/'template-vxa',['--data-encoding','CP949'])]):
+   with self.subTest(source=source.name):
+    output=self.dir/f'refused{index}'
+    py=self.python('migrate_project.py',source,output,*options);rs=self.rust('migrate',source,output,*options)
+    self.assertNotEqual(py.returncode,0);self.assertEqual(rs.stderr.strip(),py.stderr.strip());self.assertFalse(output.exists())
+
  def migrated_alike(self,project,*options):
   result=self.python('migrate_project.py',project,self.dir/'py',*options);self.assertEqual(result.returncode,0,result.stderr)
   result=self.rust('migrate',project,self.dir/'rs',*options);self.assertEqual(result.returncode,0,result.stderr)
@@ -97,6 +129,17 @@ class StudioParityTests(unittest.TestCase):
   self.assertIn('Game.rgssad:Data/Scripts.rxdata',result.stdout);self.assertIn('accepted by lunetile migrate as is',result.stdout)
   self.migrated_alike(project)
 
+ def test_encrypted_vxa_projects_are_checked_converted_and_packaged(self):
+  project=self.dir/'encrypted';shutil.copytree(ROOT/'template-vxa',project)
+  files=sorted((project/'Data').glob('*.rvdata2'))
+  (project/'Game.rgss3a').write_bytes(pack_v3([(f'Data\\{path.name}'.encode(),path.read_bytes()) for path in files]))
+  for path in files:path.unlink()
+  result=self.rust('check',project);self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+  self.assertIn('Game.rgss3a:Data/Scripts.rvdata2',result.stdout);self.assertIn('accepted by lunetile migrate as is',result.stdout)
+  self.migrated_alike(project)
+  self.assertTrue((self.dir/'rs/Data/Scripts-LunetileVXA.rvdata2').is_file())
+  result=self.rust('package',self.dir/'rs',self.dir/'out.zip');self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+
  def test_event_scripts_are_all_located_whatever_the_encoding(self):
   project=self.dir/'events';shutil.copytree(TEMPLATE,project)
   helper=self.dir/'events.rb';helper.write_text(rpg_declarations()+EVENT_SCRIPTS,encoding='utf-8')
@@ -117,13 +160,18 @@ class StudioParityTests(unittest.TestCase):
   after=tree(game);changed={name for name in after if after[name]!=before.get(name)}
   self.assertEqual(changed,{'migration/manifest.json',*(name for name in after if name.startswith('migration/runtime-backup/'))})
   self.assertIn('already current',self.rust('update',game).stdout)
+  vxa=self.dir/'vxa';result=self.rust('migrate',ROOT/'template-vxa',vxa);self.assertEqual(result.returncode,0,result.stderr)
+  shutil.copy2(ROOT/'template-vxa/Game.ini',vxa/'Game.ini');(vxa/'LunetileVXA.dll').write_bytes(b'older build')
+  result=self.rust('update',vxa);self.assertEqual(result.returncode,0,result.stderr)
+  self.assertIn('Game.ini selects LunetileVXA.dll again',result.stdout);self.assertIn('LunetileVXA.dll updated',result.stdout)
+  self.assertEqual((vxa/'LunetileVXA.dll').read_bytes(),(RUNTIME_BIN/'LunetileVXA.dll').read_bytes())
   refused=self.rust('update',TEMPLATE);self.assertEqual(refused.returncode,1);self.assertIn('not converted',refused.stderr)
 
  def test_migrate_refusals_match(self):
   below=self.custom_project(below_main=True)
   saves=self.dir/'saves';shutil.copytree(TEMPLATE,saves);(saves/'Saves').mkdir();(saves/'Saves/x.txt').write_text('x')
   (self.dir/'exists').mkdir()
-  cases=[(TEMPLATE,self.dir/'exists',[]),(below,self.dir/'o1',['--custom-scripts']),(below,self.dir/'o2',[]),(saves,self.dir/'o3',[]),(TEMPLATE,self.dir/'o4',['--custom-scripts','--widescreen'])]
+  cases=[(TEMPLATE,self.dir/'exists',[]),(below,self.dir/'o1',['--custom-scripts']),(below,self.dir/'o2',[]),(saves,self.dir/'o3',[])]
   for source,output,options in cases:
    with self.subTest(source=source.name,options=options):
     py=self.python('migrate_project.py',source,output,*options);rs=self.rust('migrate',source,output,*options)

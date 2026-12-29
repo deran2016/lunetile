@@ -28,50 +28,60 @@ module RPG::Cache
   end
 end
 
+# User scripts override these methods and read these variables, so names, arguments and call order match
+# the original class (tests/rgss_sprite_interface_reference.rb).
 class RPG::Sprite < ::Sprite
+  # Animations started since the last update: a full-screen one is drawn by the first sprite only.
+  @@_animations = []
+  # Sheet => how many animations use it. Sheets stay in RPG::Cache when the count returns to zero.
+  @@_reference_count = {}
+  CELLS = 16
   def initialize(viewport = nil)
     super(viewport)
-    @effect = nil
-    @effect_left = @damage_left = 0
-    @blink = false
-    @blink_count = 0
-    @animation_data = @loop_data = nil
-    @animation_cells = []
-    @loop_cells = []
+    @_whiten_duration = @_appear_duration = @_escape_duration = @_collapse_duration = 0
+    @_damage_duration = @_animation_duration = 0
+    @_blink = false
   end
   def whiten
     self.blend_type, self.opacity = 0, 255
-    @effect, @effect_left = :whiten, 16
     self.color.set(255, 255, 255, 128)
+    start_effect(whiten: 16)
   end
   def appear
-    self.blend_type = 0
+    self.blend_type, self.opacity = 0, 0
     self.color.set(0, 0, 0, 0)
-    @effect, @effect_left = :appear, 16
-    self.opacity = 0
+    start_effect(appear: 16)
   end
   def escape
-    self.blend_type = 0
+    self.blend_type, self.opacity = 0, 255
     self.color.set(0, 0, 0, 0)
-    @effect, @effect_left = :escape, 32
-    self.opacity = 255
+    start_effect(escape: 32)
   end
   def collapse
-    self.opacity = 255
-    @effect, @effect_left = :collapse, 48
-    self.blend_type = 1
+    self.blend_type, self.opacity = 1, 255
     self.color.set(255, 64, 64, 255)
+    start_effect(collapse: 48)
   end
+  def start_effect(whiten: 0, appear: 0, escape: 0, collapse: 0)
+    @_whiten_duration, @_appear_duration, @_escape_duration, @_collapse_duration = whiten, appear, escape, collapse
+  end
+  private :start_effect
   def blink_on
-    @blink = true
-    @blink_count = 0
+    return if @_blink
+    @_blink = true
+    @_blink_count = 0
   end
   def blink_off
-    @blink = false
+    return unless @_blink
+    @_blink = false
     self.color.set(0, 0, 0, 0)
   end
+  def blink?
+    @_blink
+  end
   def effect?
-    @effect_left > 0 || @damage_left > 0 || !!@animation_data
+    @_whiten_duration > 0 || @_appear_duration > 0 || @_escape_duration > 0 || @_collapse_duration > 0 ||
+      @_damage_duration > 0 || @_animation_duration > 0
   end
   def damage(value, critical)
     dispose_damage
@@ -89,106 +99,174 @@ class RPG::Sprite < ::Sprite
       bitmap.font.color = Color.new(255,255,255)
       bitmap.draw_text(0, 0, 160, 20, 'CRITICAL', 1)
     end
-    @damage_sprite = ::Sprite.new(viewport)
-    @damage_sprite.bitmap = bitmap
-    @damage_sprite.ox, @damage_sprite.oy = 80, 20
-    @damage_sprite.x, @damage_sprite.y, @damage_sprite.z = x, y - oy / 2, 3000
-    @damage_left = 40
+    @_damage_sprite = ::Sprite.new(viewport)
+    @_damage_sprite.bitmap = bitmap
+    @_damage_sprite.ox, @_damage_sprite.oy = 80, 20
+    @_damage_sprite.x, @_damage_sprite.y, @_damage_sprite.z = x, y - oy / 2, 3000
+    @_damage_duration = 40
   end
   def dispose_damage
-    if @damage_sprite
-      @damage_sprite.bitmap.dispose
-      @damage_sprite.dispose
-      @damage_sprite = nil
-    end
-    @damage_left = 0
+    return unless @_damage_sprite
+    @_damage_sprite.bitmap.dispose
+    @_damage_sprite.dispose
+    @_damage_sprite = nil
+    @_damage_duration = 0
   end
   def animation(data, hit)
-    @animation_cells.each(&:dispose)
-    @animation_data, @animation_hit, @animation_tick = data, hit, 0
-    @animation_cells = data ? Array.new(16) { ::Sprite.new(viewport) } : []
-    update_animation(data, @animation_cells, 0, hit) if data
+    dispose_animation
+    @_animation = data
+    return unless data
+    @_animation_hit = hit
+    @_animation_duration = data.frame_max
+    shown = data.position == 3 && @@_animations.include?(data)
+    @_animation_sprites = animation_cells(data, shown ? 0 : CELLS)
+    @@_animations << data unless @@_animations.include?(data)
+    update_animation
   end
   def loop_animation(data)
-    return if @loop_data.equal?(data)
-    @loop_cells.each(&:dispose)
-    @loop_data, @loop_tick = data, 0
-    @loop_cells = data ? Array.new(16) { ::Sprite.new(viewport) } : []
-    update_animation(data, @loop_cells, 0, true) if data
+    return if data.equal?(@_loop_animation)
+    dispose_loop_animation
+    @_loop_animation = data
+    return unless data
+    @_loop_animation_index = 0
+    @_loop_animation_sprites = animation_cells(data, CELLS)
+    update_loop_animation
   end
-  def update_animation(data, cells, index, hit)
-    frame = data.frames[index]
+  def animation_cells(data, count)
     sheet = RPG::Cache.animation(data.animation_name, data.animation_hue)
-    cells.each_with_index do |cell, i|
-      pattern = frame.cell_data[i,0]
-      cell.visible = pattern && pattern >= 0
-      next unless cell.visible
+    @@_reference_count.delete_if { |bitmap, _| bitmap.disposed? }
+    @@_reference_count[sheet] = @@_reference_count.fetch(sheet, 0) + 1
+    Array.new(count) do
+      cell = ::Sprite.new(viewport)
       cell.bitmap = sheet
+      cell.visible = false
+      cell
+    end
+  end
+  def dispose_cells(cells)
+    sheet = cells[0] && !cells[0].disposed? && cells[0].bitmap
+    @@_reference_count[sheet] -= 1 if sheet && @@_reference_count[sheet]
+    cells.each(&:dispose)
+  end
+  private :animation_cells, :dispose_cells
+  def dispose_animation
+    return unless @_animation_sprites
+    dispose_cells(@_animation_sprites)
+    @_animation = @_animation_sprites = nil
+  end
+  def dispose_loop_animation
+    return unless @_loop_animation_sprites
+    dispose_cells(@_loop_animation_sprites)
+    @_loop_animation = @_loop_animation_sprites = nil
+  end
+  def update_animation
+    return dispose_animation if @_animation_duration <= 0
+    show_animation_frame(@_animation, @_animation.frame_max - @_animation_duration, @_animation_sprites, @_animation_hit)
+  end
+  def update_loop_animation
+    show_animation_frame(@_loop_animation, @_loop_animation_index, @_loop_animation_sprites, true)
+  end
+  def show_animation_frame(data, index, cells, hit)
+    animation_set_sprites(cells, data.frames[index].cell_data, data.position)
+    data.timings.each { |timing| animation_process_timing(timing, hit) if timing.frame == index }
+  end
+  private :show_animation_frame
+  def animation_set_sprites(sprites, cell_data, position)
+    sprites.each_with_index do |cell, i|
+      next unless cell
+      pattern = cell_data[i,0]
+      cell.visible = !!pattern && pattern >= 0
+      next unless cell.visible
       cell.src_rect.set(pattern % 5 * 192, pattern / 5 * 192, 192, 192)
-      if data.position == 3
+      if position == 3
         cx, cy = viewport ? [viewport.rect.width / 2, ([Graphics.width, Graphics.height] == [640, 480] ? viewport.rect.height - 160 : viewport.rect.height / 2)] : [Graphics.width / 2, Graphics.height / 2]
       else
         cx, cy = x - ox + src_rect.width / 2, y - oy + src_rect.height / 2
-        cy -= src_rect.height / 4 if data.position == 0
-        cy += src_rect.height / 4 if data.position == 2
+        cy -= src_rect.height / 4 if position == 0
+        cy += src_rect.height / 4 if position == 2
       end
-      cell.x, cell.y, cell.z = cx + frame.cell_data[i,1], cy + frame.cell_data[i,2], 2000
+      cell.x, cell.y, cell.z = cx + cell_data[i,1], cy + cell_data[i,2], 2000
       cell.ox = cell.oy = 96
-      cell.zoom_x = cell.zoom_y = frame.cell_data[i,3] / 100.0
-      cell.angle, cell.mirror = frame.cell_data[i,4], frame.cell_data[i,5] == 1
-      cell.opacity, cell.blend_type = frame.cell_data[i,6] * opacity / 255, frame.cell_data[i,7]
-    end
-    data.timings.each do |timing|
-      next unless timing.frame == index && (timing.condition == 0 || (timing.condition == 1 && hit) || (timing.condition == 2 && !hit))
-      Audio.se_play('Audio/SE/' + timing.se.name, timing.se.volume, timing.se.pitch) unless timing.se.name.empty?
-      case timing.flash_scope
-      when 1 then flash(timing.flash_color, timing.flash_duration * 2)
-      when 2 then viewport.flash(timing.flash_color, timing.flash_duration * 2) if viewport
-      when 3 then flash(nil, timing.flash_duration * 2)
-      end
+      cell.zoom_x = cell.zoom_y = cell_data[i,3] / 100.0
+      cell.angle, cell.mirror = cell_data[i,4], cell_data[i,5] == 1
+      cell.opacity, cell.blend_type = cell_data[i,6] * opacity / 255, cell_data[i,7]
     end
   end
+  def animation_process_timing(timing, hit)
+    return unless timing.condition == 0 || (timing.condition == 1 && hit) || (timing.condition == 2 && !hit)
+    Audio.se_play('Audio/SE/' + timing.se.name, timing.se.volume, timing.se.pitch) unless timing.se.name.empty?
+    case timing.flash_scope
+    when 1 then flash(timing.flash_color, timing.flash_duration * 2)
+    when 2 then viewport.flash(timing.flash_color, timing.flash_duration * 2) if viewport
+    when 3 then flash(nil, timing.flash_duration * 2)
+    end
+  end
+  # Cells follow the sprite between animation frames.
+  def x=(value)
+    if @_animation_sprites || @_loop_animation_sprites
+      delta = value - x
+      move_cells { |cell| cell.x += delta } if delta != 0
+    end
+    super
+  end
+  def y=(value)
+    if @_animation_sprites || @_loop_animation_sprites
+      delta = value - y
+      move_cells { |cell| cell.y += delta } if delta != 0
+    end
+    super
+  end
+  def move_cells(&block)
+    @_animation_sprites&.each(&block)
+    @_loop_animation_sprites&.each(&block)
+  end
+  private :move_cells
   def update
     super
     return unless RGSSXP::Timing.legacy_tick?
-    if @effect_left > 0
-      @effect_left -= 1
-      case @effect
-      when :whiten then self.color.alpha = 128 - (16 - @effect_left) * 10
-      when :appear then self.opacity = 256 - @effect_left * 16
-      when :escape then self.opacity = 256 - (32 - @effect_left) * 10
-      when :collapse then self.opacity = 256 - (48 - @effect_left) * 6
+    if @_whiten_duration > 0
+      @_whiten_duration -= 1
+      self.color.alpha = 128 - (16 - @_whiten_duration) * 10
+    end
+    if @_appear_duration > 0
+      @_appear_duration -= 1
+      self.opacity = 256 - @_appear_duration * 16
+    end
+    if @_escape_duration > 0
+      @_escape_duration -= 1
+      self.opacity = 256 - (32 - @_escape_duration) * 10
+    end
+    if @_collapse_duration > 0
+      @_collapse_duration -= 1
+      self.opacity = 256 - (48 - @_collapse_duration) * 6
+    end
+    if @_damage_duration > 0
+      left = @_damage_duration -= 1
+      @_damage_sprite.y += left >= 38 ? -4 : left >= 36 ? -2 : left >= 34 ? 2 : left >= 28 ? 4 : 0
+      @_damage_sprite.opacity = 256 - (12 - left) * 32
+      dispose_damage if left == 0
+    end
+    if (Graphics.frame_count / RGSSXP::Timing.scale).even?
+      if @_animation
+        @_animation_duration -= 1
+        update_animation
+      end
+      if @_loop_animation
+        update_loop_animation
+        # A user script may have ended the loop above.
+        @_loop_animation_index = (@_loop_animation_index + 1) % @_loop_animation.frame_max if @_loop_animation
       end
     end
-    if @blink
-      @blink_count = (@blink_count + 1) % 32
-      self.color.set(255, 255, 255, (16 - @blink_count).abs * 6)
+    if @_blink
+      @_blink_count = (@_blink_count + 1) % 32
+      self.color.set(255, 255, 255, (16 - @_blink_count).abs * 6)
     end
-    if @damage_left > 0
-      @damage_left -= 1
-      @damage_sprite.y += @damage_left >= 38 ? -4 : @damage_left >= 36 ? -2 : @damage_left >= 34 ? 2 : @damage_left >= 28 ? 4 : 0
-      @damage_sprite.opacity = 256 - (12 - @damage_left) * 32
-      dispose_damage if @damage_left == 0
-    end
-    if @animation_data && (Graphics.frame_count / RGSSXP::Timing.scale).even?
-      @animation_tick += 2
-      if @animation_tick >= @animation_data.frame_max * 2
-        @animation_cells.each(&:dispose)
-        @animation_cells = []
-        @animation_data = nil
-      elsif @animation_tick.even?
-        update_animation(@animation_data, @animation_cells, @animation_tick / 2, @animation_hit)
-      end
-    end
-    if @loop_data && (Graphics.frame_count / RGSSXP::Timing.scale).even?
-      @loop_tick = (@loop_tick + 2) % (@loop_data.frame_max * 2)
-      update_animation(@loop_data, @loop_cells, (@loop_tick / 2 - 1) % @loop_data.frame_max, true) if @loop_tick.even?
-    end
+    @@_animations.clear
   end
   def dispose
     dispose_damage
-    @animation_cells.each(&:dispose)
-    @loop_cells.each(&:dispose)
+    dispose_animation
+    dispose_loop_animation
     super
   end
 end

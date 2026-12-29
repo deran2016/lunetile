@@ -1,6 +1,7 @@
-//! Stock-script transformation for XP migration (port of migrate_project.transform,
-//! widescreen.adapt and high_refresh.adapt). Rule tables come from
+//! Stock-script transformation for migration (port of migrate_project.transform,
+//! migrate_vxa.transform, widescreen.adapt and high_refresh.adapt). Rule tables come from
 //! src/runtime/migration_rules.json, shared with the Python tools.
+use crate::engine::Engine;
 use crate::error::{Code, Error, Result};
 use crate::marshal::Entry;
 use crate::resources::{self, sha256};
@@ -160,16 +161,101 @@ pub struct Transformed {
     pub mapping: Vec<Value>,
 }
 
-pub fn transform(entries: &[Entry], widescreen: bool, high_refresh: bool, custom_scripts: bool) -> Result<Transformed> {
+/// Conversion options that change scripts.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Features {
+    pub widescreen: bool,
+    pub high_refresh: bool,
+    pub custom_scripts: bool,
+    pub event_scripts: bool,
+}
+
+impl Features {
+    /// Names scripts/check_scripts.rb uses for the chosen adaptations.
+    pub fn profiles(self) -> Vec<&'static str> {
+        [("widescreen", self.widescreen), ("stock120", self.high_refresh)].into_iter().filter(|(_, used)| *used).map(|(name, _)| name).collect()
+    }
+}
+
+pub fn transform(engine: Engine, entries: &[Entry], features: Features) -> Result<Transformed> {
+    match engine {
+        Engine::Xp => transform_xp(entries, features),
+        Engine::Vxa => transform_vxa(entries, features),
+    }
+}
+
+fn utf8(bytes: &[u8], index: usize) -> Result<&str> {
+    std::str::from_utf8(bytes).map_err(|error| unreviewed(format!("Script {index}: encoding is ambiguous at byte {}; no automatic conversion", error.valid_up_to())))
+}
+
+/// Reviewed VX Ace scripts, and the hashes of entries that do nothing: headings, separators and the
+/// "( Insert here )" comment. Those may be missing, moved or added.
+pub fn vxa_baseline() -> (Baseline, BTreeSet<String>) {
+    let value = json_resource("src/runtime/vxa_stock_scripts.json");
+    let rows: Vec<(String, String)> = value["scripts"].as_array().unwrap().iter().map(|row| (row["name"].as_str().unwrap().to_string(), row["source_sha256"].as_str().unwrap().to_string())).collect();
+    let mut inert = BTreeSet::from([sha256(b"")]);
+    inert.extend(rows.iter().filter(|(name, _)| name == "( Insert here )").map(|(_, hash)| hash.clone()));
+    let scripts = rows.into_iter().filter(|(_, hash)| !inert.contains(hash)).collect();
+    (Baseline { scripts }, inert)
+}
+
+/// VX Ace adaptations are prepended at run time, so only Main changes.
+fn transform_vxa(entries: &[Entry], features: Features) -> Result<Transformed> {
+    let (baseline, inert) = vxa_baseline();
+    let mut replacements = BTreeMap::new();
+    let mut mapping = Vec::new();
+    let mut stock = 0;
+    for (index, entry) in entries.iter().enumerate() {
+        let source = entry.source()?;
+        let name = utf8(&entry.name, index)?;
+        utf8(&source, index)?;
+        let before = sha256(&source);
+        let mut row = Map::new();
+        row.insert("index".into(), json!(index));
+        row.insert("id".into(), json!(entry.id));
+        row.insert("name".into(), json!(name));
+        let mut edits = Vec::new();
+        if !inert.contains(&before) {
+            let known = baseline.scripts.get(stock);
+            let named = known.is_some_and(|(known, _)| known == name);
+            if named && known.is_some_and(|(_, hash)| *hash == before) {
+                stock += 1;
+                if name == "Main" {
+                    let helpers = [resources::bytes("src/runtime/vxa_entry.rb")?, resources::bytes("src/runtime/vxa_stock.rb")?];
+                    replacements.insert(index, [helpers[0], b"\n", helpers[1], b"\nLunetile.install_stock\n", &source].concat());
+                    edits.push(json!({"line": 1, "reason": "VX Ace stock compatibility bootstrap"}));
+                }
+            } else if !named && known.is_some_and(|(known, _)| known == "Main") {
+                if !features.custom_scripts {
+                    return Err(unreviewed(format!("Script {index} ({name}): user script in Materials; use --custom-scripts to keep it; run lunetile check to list problems")));
+                }
+                row.insert("kind".into(), json!("custom"));
+            } else if named {
+                return Err(unreviewed(format!("Script {index} ({name}): edited stock script; move the change into a script of its own in Materials")));
+            } else {
+                return Err(unreviewed(format!("Script {index} ({name}): unreviewed VX Ace source, identity or order; user scripts belong in Materials")));
+            }
+        }
+        let after = replacements.get(&index).map_or_else(|| before.clone(), |source: &Vec<u8>| sha256(source));
+        row.insert("source_sha256_before".into(), json!(before));
+        row.insert("source_sha256_after".into(), json!(after));
+        row.insert("changes".into(), Value::Array(edits));
+        mapping.push(Value::Object(row));
+    }
+    if let Some((name, _)) = baseline.scripts.get(stock) {
+        return Err(unreviewed(format!("Unreviewed VX Ace script collection: stock script {name} is missing or out of order")));
+    }
+    Ok(Transformed { replacements, mapping })
+}
+
+fn transform_xp(entries: &[Entry], features: Features) -> Result<Transformed> {
+    let Features { widescreen, high_refresh, custom_scripts, event_scripts } = features;
     let baseline = baseline();
     let legacy = legacy();
     let stock_count = baseline.scripts.len();
     let mut custom = BTreeSet::new();
+    // Custom overrides bypass the stock-only geometry and timing source patches; the script report lists them.
     if custom_scripts {
-        // Custom overrides bypass the stock-only geometry and timing source patches.
-        if widescreen || high_refresh {
-            return Err(Error::new(Code::Usage, "--custom-scripts cannot be combined with --widescreen or --high-refresh"));
-        }
         custom.extend(custom_block(entries, stock_count)?);
     }
     let helper_index = if !custom_scripts && entries.len() == stock_count + 1 { Some(entries.len() - 2) } else { None };
@@ -187,8 +273,8 @@ pub fn transform(entries: &[Entry], widescreen: bool, high_refresh: bool, custom
     let mut stock_index = 0;
     for (index, entry) in entries.iter().enumerate() {
         let source = entry.source()?;
-        let name = std::str::from_utf8(&entry.name).map_err(|error| unreviewed(format!("Script {index}: encoding is ambiguous at byte {}; no automatic conversion", error.valid_up_to())))?.to_string();
-        let mut text = std::str::from_utf8(&source).map_err(|error| unreviewed(format!("Script {index}: encoding is ambiguous at byte {}; no automatic conversion", error.valid_up_to())))?.to_string();
+        let name = utf8(&entry.name, index)?.to_string();
+        let mut text = utf8(&source, index)?.to_string();
         let mut edits: Vec<Value> = Vec::new();
         if custom.contains(&index) {
             mapping.push(row(index, entry, &name, Some("custom"), &source, &source, Vec::new()));
@@ -234,6 +320,16 @@ pub fn transform(entries: &[Entry], widescreen: bool, high_refresh: bool, custom
             let (adapted, changes) = adapt_high_refresh(&name, &text.replace("\r\n", "\n"))?;
             text = adapted;
             edits.extend(changes);
+        }
+        if event_scripts {
+            for (before, after) in rules("event_scripts", &name) {
+                text = text.replace("\r\n", "\n");
+                if text.matches(before.as_str()).count() != 1 {
+                    return Err(unreviewed(format!("Script {index} ({name}): expected exact migration rule once")));
+                }
+                edits.push(change(line_of(&text, &before), &before, &after, "event-script-syntax"));
+                text = text.replace(&before, &after);
+            }
         }
         if name == "Game_Temp" {
             // The first entry runs before any converted script that original RGSS 1.8 might fail to parse.
@@ -288,19 +384,57 @@ fn row(index: usize, entry: &Entry, name: &str, kind: Option<&str>, before: &[u8
 mod tests {
     use super::*;
 
+    const PLAIN: Features = Features { widescreen: false, high_refresh: false, custom_scripts: false, event_scripts: false };
+    const CUSTOM: Features = Features { custom_scripts: true, ..PLAIN };
+    const WIDE_120: Features = Features { widescreen: true, high_refresh: true, ..PLAIN };
+
     fn template() -> Option<Vec<Entry>> {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../template-xp/Data/Scripts.rxdata");
+        entries("template-xp/Data/Scripts.rxdata")
+    }
+
+    fn entries(name: &str) -> Option<Vec<Entry>> {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..").join(name);
         std::fs::read(path).ok().map(|raw| crate::marshal::read(&raw).unwrap())
     }
 
     #[test]
     fn stock_template_changes_reviewed_entries_only() {
         let Some(entries) = template() else { return };
-        let plain = transform(&entries, false, false, false).unwrap();
+        let plain = transform(Engine::Xp, &entries, PLAIN).unwrap();
         assert_eq!(plain.replacements.len(), 10);
         assert_eq!(plain.mapping.len(), entries.len());
-        assert!(transform(&entries, true, true, false).unwrap().replacements.len() > 10);
-        assert_eq!(transform(&entries, true, false, true).unwrap_err().code, Code::Usage);
+        let adapted = transform(Engine::Xp, &entries, WIDE_120).unwrap();
+        assert!(adapted.replacements.len() > 10);
+        // Kept user scripts do not change how the stock scripts are adapted.
+        assert_eq!(transform(Engine::Xp, &entries, Features { custom_scripts: true, ..WIDE_120 }).unwrap().replacements, adapted.replacements);
+        let events = transform(Engine::Xp, &entries, Features { event_scripts: true, ..PLAIN }).unwrap();
+        let reasons = events.mapping.iter().flat_map(|row| row["changes"].as_array().unwrap()).filter(|change| change["reason"] == "event-script-syntax").count();
+        assert_eq!(reasons, 3);
+    }
+
+    #[test]
+    fn vxa_user_scripts_belong_between_the_stock_scripts_and_main() {
+        let Some(stock) = entries("template-vxa/Data/Scripts.rvdata2") else { return };
+        let mine = || Entry::new(9, b"Mine".to_vec(), crate::marshal::compress(b"class Mine; end\n"));
+        let run = |entries: &[Entry], features| transform(Engine::Vxa, entries, features);
+        assert_eq!(run(&stock, PLAIN).unwrap().replacements.len(), 1);
+        let main = stock.iter().position(|entry| entry.name == b"Main").unwrap();
+        let mut entries = stock.clone();
+        entries.insert(main, mine());
+        assert!(run(&entries, PLAIN).unwrap_err().message.contains("--custom-scripts"));
+        let kept = run(&entries, Features { custom_scripts: true, ..WIDE_120 }).unwrap();
+        assert_eq!((kept.replacements.len(), &kept.mapping[main]["kind"]), (1, &json!("custom")));
+        let mut early = stock.clone();
+        early.insert(5, mine());
+        assert!(run(&early, CUSTOM).unwrap_err().message.contains("identity or order"));
+        // Headings may be removed; a stock script may not.
+        let mut bare: Vec<Entry> = stock.iter().filter(|entry| !entry.source().unwrap().is_empty()).cloned().collect();
+        assert!(run(&bare, PLAIN).is_ok());
+        bare.pop();
+        assert!(run(&bare, PLAIN).unwrap_err().message.contains("Main is missing"));
+        let mut edited = stock.clone();
+        edited[2] = Entry::new(edited[2].id, edited[2].name.clone(), crate::marshal::compress(b"# edit\n"));
+        assert!(run(&edited, CUSTOM).unwrap_err().message.contains("edited stock script"));
     }
 
     #[test]
@@ -309,8 +443,8 @@ mod tests {
         let edited = [entries[3].source().unwrap(), b"\n# edit\n".to_vec()].concat();
         let mut changed = entries.clone();
         changed[3] = Entry::new(changed[3].id, changed[3].name.clone(), crate::marshal::compress(&edited));
-        assert!(transform(&changed, false, false, false).unwrap_err().message.contains("unreviewed source"));
+        assert!(transform(Engine::Xp, &changed, PLAIN).unwrap_err().message.contains("unreviewed source"));
         entries.push(Entry::new(9, b"Late".to_vec(), crate::marshal::compress(b"p 1\n")));
-        assert!(transform(&entries, false, false, true).unwrap_err().message.contains("stay above Main"));
+        assert!(transform(Engine::Xp, &entries, CUSTOM).unwrap_err().message.contains("stay above Main"));
     }
 }

@@ -1,4 +1,5 @@
-//! Export Scripts.rxdata to editable .rb files and import them back (port of scripts/sync_scripts.py).
+//! Export the project's scripts to editable .rb files and import them back (port of scripts/sync_scripts.py).
+use crate::engine::Engine;
 use crate::error::{Code, Error, Result};
 use crate::ini::TextEncoding;
 use crate::marshal::{self, Entry};
@@ -149,7 +150,8 @@ pub fn export(target: &Path, folder: &Path, encoding: TextEncoding, force: bool,
     Ok(index)
 }
 
-pub fn editor_running() -> bool {
+/// Whether the engine's RPG Maker is open.
+pub fn editor_running(engine: Engine) -> bool {
     // Tests pin the answer instead of depending on what runs on the machine.
     if let Some(value) = std::env::var_os("LUNETILE_EDITOR_RUNNING") {
         return value == "1";
@@ -157,11 +159,14 @@ pub fn editor_running() -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        let output = std::process::Command::new("tasklist").args(["/FI", "IMAGENAME eq RPGXP.exe", "/NH"]).creation_flags(0x0800_0000).output();
+        let editor = engine.traits().editor;
+        let output = std::process::Command::new("tasklist").args(["/FI", &format!("IMAGENAME eq {editor}"), "/NH"]).creation_flags(0x0800_0000).output();
         if let Ok(output) = output {
-            return String::from_utf8_lossy(&output.stdout).to_lowercase().contains("rpgxp.exe");
+            return String::from_utf8_lossy(&output.stdout).to_lowercase().contains(&editor.to_lowercase());
         }
     }
+    #[cfg(not(windows))]
+    let _ = engine;
     false
 }
 
@@ -172,15 +177,16 @@ pub struct ImportResult {
     pub path: PathBuf,
 }
 
-pub fn import(folder: &Path, target: &Path, force: bool, ini_encoding: Option<TextEncoding>, backup: bool, running: impl Fn() -> bool) -> Result<ImportResult> {
+pub fn import(folder: &Path, target: &Path, force: bool, ini_encoding: Option<TextEncoding>, backup: bool, running: impl Fn(Engine) -> bool) -> Result<ImportResult> {
     let mut index = load_index(folder)?;
     let encoding = TextEncoding::parse(index["encoding"].as_str().unwrap()).unwrap();
     let destination = scripts_path(target, ini_encoding)?;
     let raw = std::fs::read(&destination)?;
     let entries = marshal::read(&raw)?;
     if !force {
-        if running() {
-            return Err(sync_error(Code::EditorRunning, "RPGXP.exe is running; it overwrites Scripts.rxdata on save. Close the editor first or pass --force"));
+        let traits = Engine::of_scripts(&destination.to_string_lossy()).traits();
+        if running(Engine::of_scripts(&destination.to_string_lossy())) {
+            return Err(sync_error(Code::EditorRunning, format!("{} is running; it overwrites Scripts{} on save. Close the editor first or pass --force", traits.editor, traits.data_extension)));
         }
         if Some(sha256(&raw).as_str()) != index.get("source_sha256").and_then(Value::as_str) {
             let name = destination.file_name().unwrap().to_string_lossy();
@@ -238,7 +244,7 @@ pub fn import(folder: &Path, target: &Path, force: bool, ini_encoding: Option<Te
     let wanted: Vec<(i64, Vec<u8>, Vec<u8>)> = result.iter().map(|(ident, name, compressed)| marshal::inflate(compressed, usize::MAX).map(|body| (*ident, name.clone(), body))).collect::<Result<_>>()?;
     let current: Vec<(i64, Vec<u8>, Vec<u8>)> = entries.iter().map(|entry| entry.source().map(|body| (entry.id, entry.name.clone(), body))).collect::<Result<_>>()?;
     let unchanged = current == wanted;
-    let data = if unchanged { raw.clone() } else { marshal::build(&result)? };
+    let data = if unchanged { raw.clone() } else { marshal::build(&result, marshal::encoded_strings(&entries))? };
     let parsed: Vec<(i64, Vec<u8>, Vec<u8>)> = marshal::read(&data)?.iter().map(|entry| entry.source().map(|body| (entry.id, entry.name.clone(), body))).collect::<Result<_>>()?;
     if parsed != wanted {
         return Err(sync_error(Code::InvalidData, "Rebuilt script archive does not read back identically"));
@@ -269,7 +275,7 @@ mod tests {
     }
 
     fn archive(scripts: &[(i64, &[u8], &[u8])]) -> Vec<u8> {
-        marshal::build(&scripts.iter().map(|(id, name, body)| (*id, name.to_vec(), marshal::compress(body))).collect::<Vec<_>>()).unwrap()
+        marshal::build(&scripts.iter().map(|(id, name, body)| (*id, name.to_vec(), marshal::compress(body))).collect::<Vec<_>>(), false).unwrap()
     }
 
     #[test]
@@ -288,13 +294,13 @@ mod tests {
         std::fs::write(&rx, &original).unwrap();
         let out = dir.join("scripts");
         export(&project, &out, TextEncoding::Utf8, false, None).unwrap();
-        let result = import(&out, &project, false, None, true, || false).unwrap();
+        let result = import(&out, &project, false, None, true, |_| false).unwrap();
         assert!(!result.changed);
         assert_eq!(std::fs::read(&rx).unwrap(), original);
         std::fs::write(out.join("001_Main.rb"), b"edited").unwrap();
         assert_eq!(export(&project, &out, TextEncoding::Utf8, false, None).unwrap_err().code, Code::SyncConflict);
-        assert_eq!(import(&out, &project, false, None, true, || true).unwrap_err().code, Code::EditorRunning);
-        assert!(import(&out, &project, false, None, true, || false).unwrap().changed);
+        assert_eq!(import(&out, &project, false, None, true, |_| true).unwrap_err().code, Code::EditorRunning);
+        assert!(import(&out, &project, false, None, true, |_| false).unwrap().changed);
         assert_eq!(marshal::read(&std::fs::read(&rx).unwrap()).unwrap()[1].source().unwrap(), b"edited");
         assert_eq!(std::fs::read(rx.with_file_name("Scripts.rxdata.bak")).unwrap(), original);
         std::fs::remove_dir_all(&dir).unwrap();
@@ -339,7 +345,7 @@ mod tests {
         export(&project, &out, TextEncoding::Cp949, false, None).unwrap();
         assert_eq!(std::fs::read_to_string(out.join("000_전투.rb")).unwrap(), "# 한글\n");
         std::fs::write(out.join("000_전투.rb"), "# 수정\n").unwrap();
-        import(&out, &project, false, None, true, || false).unwrap();
+        import(&out, &project, false, None, true, |_| false).unwrap();
         let entry = &marshal::read(&std::fs::read(project.join("Data/Scripts.rxdata")).unwrap()).unwrap()[0];
         assert_eq!((entry.name.clone(), entry.source().unwrap()), (name, TextEncoding::Cp949.encode("# 수정\n").unwrap()));
         std::fs::remove_dir_all(&dir).unwrap();

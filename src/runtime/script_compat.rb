@@ -95,6 +95,20 @@ module RGSSXP
       false
     end
   end
+
+  # Projects converted with --event-scripts evaluate event commands through this: the text that runs is
+  # the original unless only Ruby 1.8 call syntax keeps it from compiling.
+  EVENT_SCRIPT_LIMIT = 4096
+  @event_scripts = {}
+  def self.event_script(source)
+    return source unless source.is_a?(String)
+    @event_scripts.fetch(source) do
+      @event_scripts.clear if @event_scripts.size >= EVENT_SCRIPT_LIMIT
+      repaired = LegacySyntax.repair(source, 'event script')
+      @event_scripts[source.dup.freeze] = repaired ? repaired[0].freeze : source.dup.freeze
+    end
+  end
+
   # Reports custom scripts that bypass stock-only widescreen/stock120 source adaptations.
   module ScriptAudit
     STOCK_NAMES = [

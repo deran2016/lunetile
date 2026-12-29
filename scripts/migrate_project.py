@@ -12,7 +12,8 @@ ORIGINAL_DLL='7b6acb5e2c245b8cfda77fced2cc0e94108384cd1b9ffc8510e7304fcb9feb6c'
 def sha(data):return hashlib.sha256(data).hexdigest()
 
 # Exact replacements are restricted to the pinned stock source hashes below.
-RULES={name:[tuple(rule) for rule in rules] for name,rules in json.loads((ROOT/'src/runtime/migration_rules.json').read_text(encoding='utf-8'))['base'].items()}
+ALL_RULES=json.loads((ROOT/'src/runtime/migration_rules.json').read_text(encoding='utf-8'))
+RULES={name:[tuple(rule) for rule in rules] for name,rules in ALL_RULES['base'].items()}
 
 class MigrationError(ValueError):pass
 
@@ -47,14 +48,12 @@ def custom_block(entries,stock_count):
  if entries[-1].name!=b'Main':raise MigrationError(f'Script {len(entries)-1}: custom scripts must stay above Main')
  return range(stock_count-1,len(entries)-1)
 
-def transform(entries,widescreen=False,high_refresh=False,custom_scripts=False):
+def transform(entries,widescreen=False,high_refresh=False,custom_scripts=False,event_scripts=False):
  baseline=json.loads((ROOT/'src/runtime/stock_scripts.json').read_text())
  legacy=json.loads((ROOT/'src/runtime/legacy_pacing.json').read_text())
  custom=set()
- if custom_scripts:
-  # Custom overrides bypass the stock-only geometry and timing source patches.
-  if widescreen or high_refresh:raise MigrationError('--custom-scripts cannot be combined with --widescreen or --high-refresh')
-  custom=set(custom_block(entries,len(baseline['scripts'])))
+ # Custom overrides bypass the stock-only geometry and timing source patches; script_findings reports them.
+ if custom_scripts:custom=set(custom_block(entries,len(baseline['scripts'])))
  helper_index=len(entries)-2 if not custom_scripts and len(entries)==len(baseline['scripts'])+1 else None
  if len(entries)-len(custom)!=len(baseline['scripts']) and helper_index is None:raise MigrationError('Unreviewed script collection: expected 90 stock entries or the exact legacy bootstrap above Main; use --custom-scripts to keep user scripts above Main; run lunetile check to list problems in them')
  if helper_index is not None and entries[helper_index].source().replace(b'\r\n',b'\n') not in [body.encode() for body in legacy['bootstrap_sources']]:raise MigrationError(f'Script {helper_index}: unreviewed extra script; expected exact legacy pacing bootstrap above Main')
@@ -94,6 +93,11 @@ def transform(entries,widescreen=False,high_refresh=False,custom_scripts=False):
   if high_refresh:
    from high_refresh import adapt
    text,timing_edits=adapt(name,text.replace('\r\n','\n'));edits.extend(timing_edits)
+  for before,after in ALL_RULES['event_scripts'].get(name,[]) if event_scripts else []:
+   text=text.replace('\r\n','\n')
+   if text.count(before)!=1:raise MigrationError(f'Script {index} ({name}): expected exact migration rule once')
+   edits.append({'line':text[:text.index(before)].count('\n')+1,'before':before,'after':after,'reason':'event-script-syntax'})
+   text=text.replace(before,after)
   if name=='Game_Temp':
    # The first entry runs before any converted script that original RGSS 1.8 might fail to parse.
    text=(ROOT/'src/runtime/xp_entry.rb').read_text(encoding='utf-8')+text.replace('\r\n','\n')
@@ -135,6 +139,41 @@ def syntax_check(entries,replacements,ruby,directory):
  (directory/'migration/syntax-check.txt').write_text(result.stdout+result.stderr,encoding='utf-8')
  if result.returncode:raise MigrationError('Ruby 4 syntax check failed: '+result.stderr)
 
+def analyze(files,ruby,engine,profiles,directory):
+ """Findings of scripts/check_scripts.rb for script files, as (file name, line, level, code, message)."""
+ if not files:return []
+ listing=directory/'analyze.txt'
+ listing.write_bytes(''.join(path.relative_to(directory).as_posix()+'\n' for path in files).encode())
+ result=subprocess.run([str(ruby),'--disable-gems',str(ROOT/'scripts/check_scripts.rb'),str(ROOT/'src/runtime/script_compat.rb'),'engine:'+engine,'profiles:'+'+'.join(profiles),'@'+str(listing)],capture_output=True,text=True,encoding='utf-8',errors='replace')
+ if result.returncode:raise MigrationError('Ruby script analyzer failed: '+(result.stderr or result.stdout).strip())
+ rows=[row.split('\t') for row in result.stdout.splitlines()]
+ return [(name,int(line),level,code,message) for name,line,level,code,message in rows]
+
+def report_scripts(manifest,custom,events,project):
+ """Record what the analyzer found in kept user code: manifest rows and migration/script-report.txt."""
+ broken=[f'{place}: line {line}: {message}' for place,line,_,code,message in events or [] if code=='syntax']
+ if broken:
+  raise MigrationError('\n'.join([f'{len(broken)} event scripts cannot run on Ruby 4:',*broken[:100],*([f'... and {len(broken)-100} more'] if len(broken)>100 else [])]))
+ rows=[]
+ if custom is not None:
+  manifest['custom_script_findings']=[dict(zip(('index','name','line','level','code','message'),row)) for row in custom]
+  rows+=[(f'script {index} ({name})',*rest) for index,name,*rest in custom]
+ if events is not None:
+  manifest['event_script_findings']=[dict(zip(('place','line','level','code','message'),row)) for row in events]
+  rows+=events
+ (project/'migration/script-report.txt').write_bytes((''.join(f'{place}:{line}: {level} [{code}] {message}\n' for place,line,level,code,message in rows) or 'No findings\n').encode())
+
+def custom_findings(mapping,ruby,engine,profiles,staging,project):
+ rows=[row for row in mapping if row.get('kind')=='custom']
+ names={f"{row['index']:03d}.rb":row for row in rows}
+ found=analyze([project/'migration/sources'/name for name in names],ruby,engine,profiles,staging)
+ return [(names[file]['index'],names[file]['name'],line,level,code,message) for file,line,level,code,message in found]
+
+def event_findings(ruby,engine,profiles,staging):
+ folder=staging/'event-scripts';places=(folder/'places.txt').read_text(encoding='utf-8').splitlines()
+ found=analyze([folder/f'{index:03d}.rb' for index in range(len(places))],ruby,engine,profiles,staging)
+ return len(places),[(places[int(file[:-3])],line,level,code,message) for file,line,level,code,message in found]
+
 def rpg_declarations():
  """Ruby source declaring every RPG:: data class from rpg_schema.json, for Marshal.load in helper scripts."""
  schema=json.loads((ROOT/'src/runtime/rpg_schema.json').read_text())
@@ -146,9 +185,9 @@ def rpg_declarations():
 
 def script_archive(name):
  """Data/Scripts.rxdata and script backups such as Scripts_backup.rxdata hold no game data."""
- return re.fullmatch(r'scripts.*\.rxdata',name,re.I|re.S) is not None
+ return re.fullmatch(r'scripts.*\.(rxdata|rvdata2)',name,re.I|re.S) is not None
 
-def inspect_data(source,archive,ruby,staging,project,data_encoding):
+def inspect_data(source,archive,ruby,staging,project,data_encoding,event_scripts=False):
  inspection=staging/'inspection';inspection.mkdir()
  if archive:
   files=[(name.rsplit(b'/',1)[-1].decode('utf-8'),archive.read(name)) for name in archive.entries if name.startswith(b'data/') and name.endswith(b'.rxdata')]
@@ -157,9 +196,10 @@ def inspect_data(source,archive,ruby,staging,project,data_encoding):
  for name,raw in files:(inspection/name).write_bytes(raw)
  checker=staging/'check-data.rb'
  setup="module RGSSXP; DATA_ENCODING = ARGV[1]=='ASCII' ? 'UTF-8' : ARGV[1]; end\n"
- checker.write_text(rpg_declarations()+setup+(ROOT/'src/runtime/text.rb').read_text()+'\n'+(ROOT/'scripts/check_project_data.rb').read_text(),encoding='utf-8')
- changes=staging/'text-changes.rxdata'
- result=subprocess.run([str(ruby),'--disable-gems',str(checker),str(inspection),data_encoding or 'ASCII',str(changes)],capture_output=True,text=True,encoding='utf-8',errors='replace')
+ checker.write_text(rpg_declarations()+setup+(ROOT/'src/runtime/text.rb').read_text()+'\n'+(ROOT/'scripts/event_scripts.rb').read_text()+'\n'+(ROOT/'scripts/check_project_data.rb').read_text(),encoding='utf-8')
+ changes=staging/'text-changes.rxdata';events=[]
+ if event_scripts:(staging/'event-scripts').mkdir();events=[str(staging/'event-scripts')]
+ result=subprocess.run([str(ruby),'--disable-gems',str(checker),str(inspection),data_encoding or 'ASCII',str(changes),*events],capture_output=True,text=True,encoding='utf-8',errors='replace')
  (project/'migration/data-inspection.txt').write_text(result.stdout+result.stderr,encoding='utf-8')
  if result.returncode:raise MigrationError('Project data inspection failed: '+result.stderr)
  reader=Reader(changes.read_bytes())
@@ -192,12 +232,11 @@ def detect_engine(source,engine='auto',ini_encoding=None):
   return signals.pop()
  return engine
 
-def migrate(source,output,dll,ruby,data_encoding=None,ini_encoding=None,widescreen=False,high_refresh=False,engine='auto',custom_scripts=False):
+def migrate(source,output,dll,ruby,data_encoding=None,ini_encoding=None,widescreen=False,high_refresh=False,engine='auto',custom_scripts=False,event_scripts=False):
  engine=detect_engine(source,engine,ini_encoding)
  if engine=='vxa':
-  if custom_scripts:raise MigrationError('--custom-scripts currently supports XP projects only')
   from migrate_vxa import migrate as migrate_vxa
-  return migrate_vxa(source,output,dll,ruby,data_encoding,ini_encoding,widescreen,high_refresh)
+  return migrate_vxa(source,output,dll,ruby,data_encoding,ini_encoding,widescreen,high_refresh,custom_scripts,event_scripts)
  source,output,dll,ruby=[path.resolve() for path in (source,output,dll,ruby)]
  if data_encoding not in (None,'UTF-8','CP949','CP932'):raise MigrationError('Unsupported explicit project data encoding')
  if not source.is_dir():raise MigrationError('Original project directory does not exist')
@@ -212,7 +251,7 @@ def migrate(source,output,dll,ruby,data_encoding=None,ini_encoding=None,widescre
  if archive and ((source/script_path).exists() or archive.normalize(script_path) in archive.entries):raise MigrationError('Reserved converted script path already exists')
  raw=archive.read('Data/Scripts.rxdata') if archive else (source/'Data/Scripts.rxdata').read_bytes()
  entries=read(raw)
- replacements,mapping=transform(entries,widescreen,high_refresh,custom_scripts)
+ replacements,mapping=transform(entries,widescreen,high_refresh,custom_scripts,event_scripts)
  converted=write(entries,replacements)
  for item in source.rglob('*'):
   if item.is_symlink() or item.is_junction():raise MigrationError(f'Project links require explicit review: {item.relative_to(source)}')
@@ -260,7 +299,13 @@ def migrate(source,output,dll,ruby,data_encoding=None,ini_encoding=None,widescre
   syntax_check(entries,replacements,ruby,project)
   manifest['data_encoding']=data_encoding or 'UTF-8'
   manifest['data_encoding_explicit']=data_encoding is not None
-  manifest['data_text_changes']=inspect_data(source,archive,ruby,Path(staging),project,data_encoding)
+  manifest['data_text_changes']=inspect_data(source,archive,ruby,Path(staging),project,data_encoding,event_scripts)
+  if custom_scripts or event_scripts:
+   profiles=[name for name,used in (('widescreen',widescreen),('stock120',high_refresh)) if used]
+   custom=custom_findings(mapping,ruby,'xp',profiles,Path(staging),project) if custom_scripts else None
+   events=None
+   if event_scripts:manifest['event_scripts'],events=event_findings(ruby,'xp',profiles,Path(staging))
+   report_scripts(manifest,custom,events,project)
   manifest['data_conversion']='Explicit source encoding; UTF-8 conversion in memory at load; original data/archive bytes preserved'
   (project/'migration/manifest.json').write_text(json.dumps(manifest,ensure_ascii=False,indent=2)+'\n',encoding='utf-8')
   os.rename(project,output)
@@ -276,12 +321,15 @@ def main():
  ap.add_argument('--ini-encoding',choices=['UTF-8','CP949','CP932'],help='Explicit source Game.ini encoding when it contains non-ASCII text without a BOM')
  ap.add_argument('--widescreen',action='store_true',help='Adapt reviewed stock UI/camera to 1280x720')
  ap.add_argument('--high-refresh',action='store_true',help='Convert reviewed stock timing to 120 Hz logic and selectable 40/60/120 FPS output')
- ap.add_argument('--custom-scripts',action='store_true',help='XP only: keep user scripts placed between the stock scripts and Main unchanged (not combinable with --widescreen/--high-refresh)')
+ ap.add_argument('--custom-scripts',action='store_true',help='Keep user scripts placed between the stock scripts and Main unchanged')
+ ap.add_argument('--event-scripts',action='store_true',help='Keep Ruby code inside event commands after a syntax check; it is never run during the conversion')
  a=ap.parse_args()
  try:
   engine=detect_engine(a.source,a.engine,a.ini_encoding)
-  manifest=migrate(a.source,a.output,a.dll or RUNTIME_BIN/('LunetileVXA.dll' if engine=='vxa' else 'Lunetile.dll'),a.ruby,a.data_encoding,a.ini_encoding,a.widescreen,a.high_refresh,engine,a.custom_scripts)
+  manifest=migrate(a.source,a.output,a.dll or RUNTIME_BIN/('LunetileVXA.dll' if engine=='vxa' else 'Lunetile.dll'),a.ruby,a.data_encoding,a.ini_encoding,a.widescreen,a.high_refresh,engine,a.custom_scripts,a.event_scripts)
  except (MigrationError,OSError,ValueError,configparser.Error) as error:ap.exit(1,f'Migration stopped: {error}\n')
  print(f"Project copy created: {a.output}\n{len(manifest['scripts'])} scripts validated; {sum(bool(x['changes']) for x in manifest['scripts'])} entries changed; original files preserved")
+ warnings=sum(row['level']!='info' for key in ('custom_script_findings','event_script_findings') for row in manifest.get(key,[]))
+ if warnings:print(f"{warnings} warnings in kept custom and event scripts: see migration/script-report.txt")
 
 if __name__=='__main__':main()

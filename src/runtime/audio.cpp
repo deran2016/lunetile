@@ -109,8 +109,13 @@ struct MidiChannel {
     bool used=false;
     MidiChannel(){control[7]=100;control[10]=64;control[11]=127;}
 };
+// Music longer than this is decoded while it plays instead of before it starts.
+constexpr size_t stream_above=8*1024*1024;
 struct Voice {
     AudioData data;
+    std::unique_ptr<AudioLoop> stream;
+    std::array<std::vector<unsigned char>,4> chunks;
+    size_t next_chunk=0;
     std::string key;
     IXAudio2SourceVoice* pcm=nullptr;
     std::shared_ptr<MidiOutput> midi;
@@ -123,6 +128,16 @@ struct Voice {
     bool loop=false,paused=false,fading=false,ended=false,resuming=false;
     ~Voice(){
         if(pcm)pcm->DestroyVoice();
+    }
+    // Keeps up to a second of music queued in quarter-second buffers.
+    void refill(unsigned queued,unsigned wanted){
+        for(;queued<wanted;++queued){
+            auto& chunk=chunks[next_chunk];
+            try{stream->fill(chunk,data.format.nSamplesPerSec/4);}
+            catch(const std::exception& e){runtime_log("Music stopped, the file cannot be decoded further: "+key+": "+e.what());ended=true;return;}
+            XAUDIO2_BUFFER buffer{};buffer.pAudioData=chunk.data();buffer.AudioBytes=static_cast<UINT32>(chunk.size());
+            checked(pcm->SubmitSourceBuffer(&buffer),"XAudio2 music buffer");next_chunk=(next_chunk+1)%chunks.size();
+        }
     }
     void restore(unsigned channel,unsigned physical){
         auto& state=midi_channels[channel];
@@ -175,6 +190,11 @@ struct Voice {
             gain(effective/100.0f);
         }
         if(midi&&now>=next_gain)gain(volume);
+        if(stream){
+            XAUDIO2_VOICE_STATE state{};pcm->GetState(&state);
+            if(state.BuffersQueued<chunks.size())stream->source(state.SamplesPlayed);
+            refill(state.BuffersQueued,static_cast<unsigned>(chunks.size()));return;
+        }
         if(paused)return;
         if(resuming){gain(volume);if(now-resume_began>=std::chrono::seconds(1))resuming=false;}
         if(pcm){XAUDIO2_VOICE_STATE state{};pcm->GetState(&state,XAUDIO2_VOICE_NOSAMPLESPLAYED);if(!state.BuffersQueued)ended=true;return;}
@@ -254,7 +274,11 @@ public:
         if(position_ms<=0&&kind<2&&channels[kind]&&channels[kind]->key==key&&channels[kind]->pitch==pitch/100.0f&&!channels[kind]->fading){auto& voice=*channels[kind];voice.gain(volume/100.0f);return;}
         // More overlapping sound effects than anyone can tell apart; the newest one is skipped.
         if(kind==3&&effects.size()>=64)return;
-        auto voice=std::make_unique<Voice>();voice->data=decode_audio(bytes);voice->key=std::move(key);voice->loop=kind<2;voice->pitch=pitch/100.0f;voice->began=now;
+        auto voice=std::make_unique<Voice>();voice->data=decode_audio(std::move(bytes),kind<2?stream_above:0);voice->key=std::move(key);voice->loop=kind<2;voice->pitch=pitch/100.0f;voice->began=now;
+        if(voice->data.stream){
+            voice->stream=std::make_unique<AudioLoop>(std::move(voice->data.stream));
+            voice->stream->start(position_ms>0?static_cast<uint64_t>(position_ms)*voice->data.format.nSamplesPerSec/1000:0);
+        }
         size_t total=voice->data.pcm.size();for(auto& active:channels)if(active)total+=active->data.pcm.size();for(auto& active:effects)total+=active->data.pcm.size();if(total>256*1024*1024)throw std::runtime_error("Active decoded audio exceeds 256 MiB");
         if(now<retry)return;
         try{start(kind,std::move(voice),volume,position_ms);}catch(const std::exception& e){silence(e.what());return;}
@@ -279,6 +303,9 @@ public:
             voice->completion_us=voice->data.midi_segment_us+voice->midi->queued_microseconds();voice->paused=kind==0&&channels[2]!=nullptr;voice->gain(volume/100.0f);
         }else{
             initialize();checked(engine->CreateSourceVoice(&voice->pcm,&voice->data.format,0,2.0f),"XAudio2 source voice");
+            if(voice->stream){
+                voice->refill(0,1);
+            }else{
             XAUDIO2_BUFFER buffer{};buffer.Flags=XAUDIO2_END_OF_STREAM;buffer.pAudioData=voice->data.pcm.data();buffer.AudioBytes=static_cast<UINT32>(voice->data.pcm.size());
             if(voice->loop){buffer.LoopCount=XAUDIO2_LOOP_INFINITE;buffer.LoopBegin=voice->data.loop_start;buffer.LoopLength=voice->data.loop_length;}
             if(position_ms>0){
@@ -290,7 +317,9 @@ public:
                 voice->start_sample=start;buffer.PlayBegin=static_cast<UINT32>(start);buffer.PlayLength=static_cast<UINT32>(frames-start);
             }
             // Original WMA output ignores pitch in all four roles; keep the requested value for existing replay policy.
-            checked(voice->pcm->SubmitSourceBuffer(&buffer),"XAudio2 audio buffer");voice->gain(volume/100.0f);checked(voice->pcm->SetFrequencyRatio(voice->data.ignore_pitch?1.0f:voice->pitch),"XAudio2 pitch");
+            checked(voice->pcm->SubmitSourceBuffer(&buffer),"XAudio2 audio buffer");
+            }
+            voice->gain(volume/100.0f);checked(voice->pcm->SetFrequencyRatio(voice->data.ignore_pitch?1.0f:voice->pitch),"XAudio2 pitch");
             if(kind==0&&channels[2])voice->paused=true;else checked(voice->pcm->Start(),"XAudio2 playback");
         }
         voice->began=Clock::now();if(kind==3)effects.push_back(std::move(voice));else{finish(channels[kind]);channels[kind]=std::move(voice);if(kind==2&&channels[0])channels[0]->pause(true,Clock::now());}
@@ -299,6 +328,7 @@ public:
         advance();auto& voice=channels[kind];if(!voice)return 0;
         if(voice->pcm){
             XAUDIO2_VOICE_STATE state{};voice->pcm->GetState(&state);
+            if(voice->stream)return static_cast<int64_t>(voice->stream->source(state.SamplesPlayed)*1000/voice->data.format.nSamplesPerSec);
             uint64_t sample=voice->start_sample+state.SamplesPlayed;
             uint64_t begin=voice->data.loop_start,length=voice->data.loop_length;
             if(!length)length=voice->data.pcm.size()/voice->data.format.nBlockAlign-begin;
@@ -316,7 +346,7 @@ public:
     }
     void fade(unsigned kind,int milliseconds){advance();if(!milliseconds){stop(kind);return;}if(channels[kind]){auto& voice=*channels[kind];voice.fading=true;voice.fade_start=voice.volume;voice.fade_began=Clock::now();voice.fade_end=voice.fade_began+std::chrono::milliseconds(milliseconds);}}
     std::vector<Snapshot> snapshot(){advance();std::vector<Snapshot> result;
-        auto add=[&](Voice& voice,unsigned kind){Snapshot item;item.kind=kind;item.midi=voice.data.is_midi;item.paused=voice.paused;item.fading=voice.fading;item.volume=voice.volume;item.pitch=voice.pitch;item.duration=voice.data.duration_us;item.decoder=voice.data.decoder;item.channels=voice.data.format.nChannels;item.rate=voice.data.format.nSamplesPerSec;if(voice.pcm){XAUDIO2_VOICE_STATE state{};voice.pcm->GetState(&state);voice.pcm->GetVolume(&item.linear_gain);item.samples=state.SamplesPlayed;item.queued=state.BuffersQueued;}else{item.samples=voice.event;item.queued=voice.ended?0:1;item.output_frequency=voice.midi->frequency();item.channels=2;item.rate=44100;}result.push_back(std::move(item));};
+        auto add=[&](Voice& voice,unsigned kind){Snapshot item;item.kind=kind;item.midi=voice.data.is_midi;item.paused=voice.paused;item.fading=voice.fading;item.volume=voice.volume;item.pitch=voice.pitch;item.duration=voice.data.duration_us;item.decoder=voice.data.decoder;item.channels=voice.data.format.nChannels;item.rate=voice.data.format.nSamplesPerSec;if(voice.pcm){XAUDIO2_VOICE_STATE state{};voice.pcm->GetState(&state);voice.pcm->GetVolume(&item.linear_gain);item.samples=state.SamplesPlayed;item.queued=voice.stream?1:state.BuffersQueued;}else{item.samples=voice.event;item.queued=voice.ended?0:1;item.output_frequency=voice.midi->frequency();item.channels=2;item.rate=44100;}result.push_back(std::move(item));};
         for(unsigned i=0;i<3;++i)if(channels[i])add(*channels[i],i);for(auto& voice:effects)add(*voice,3);return result;
     }
 };
