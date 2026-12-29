@@ -43,6 +43,18 @@ class SyncScriptsTests(unittest.TestCase):
   shutil.copy2(source,self.rx);before=self.rx.read_bytes()
   self.ok('export',self.rx,self.out);self.ok('import',self.out,self.rx)
   self.assertEqual(self.rx.read_bytes(),before)
+ def test_vxa_archive_keeps_the_editor_format(self):
+  project=self.dir/'vxa';(project/'Data').mkdir(parents=True);path=project/'Data/Scripts.rvdata2'
+  original=(ROOT/'template-vxa/Data/Scripts.rvdata2').read_bytes();path.write_bytes(original);out=self.dir/'vxa-scripts'
+  self.ok('export',project,out);self.ok('import',out,project);self.assertEqual(path.read_bytes(),original)
+  main=next(item for item in out.glob('*_Main.rb'));main.write_bytes(main.read_bytes()+b'# edit\r\n')
+  running=self.sync('import',out,project,running=True)
+  self.assertNotEqual(running.returncode,0);self.assertIn('RPGVXAce.exe is running; it overwrites Scripts.rvdata2',running.stderr)
+  self.ok('import',out,project)
+  before,after=read(original),read(path.read_bytes())
+  self.assertEqual([(entry.id,entry.name) for entry in before],[(entry.id,entry.name) for entry in after])
+  # Every string stays marked as UTF-8, and untouched entries keep their bytes.
+  self.assertEqual([entry.name for old,entry in zip(before,after) if old.raw!=entry.raw],[b'Main'])
  def test_edit_add_remove_reorder_rename(self):
   original=self.rx.read_bytes();self.export()
   (self.out/'000_Game_Temp.rb').write_bytes(b'class Game_Temp\r\n  X = 1\r\nend\r\n')

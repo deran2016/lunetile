@@ -15,7 +15,7 @@ File.open('types-reference.txt', 'w') do |file|
   file.puts('damage_fields' + "\t" + sprite.instance_variables.collect { |name| name.to_s }.sort.inspect)
   states = []
   45.times do
-    child = sprite.instance_variable_get(defined?(RGSSXP) ? :@damage_sprite : :@_damage_sprite)
+    child = sprite.instance_variable_get(:@_damage_sprite)
     states << [sprite.effect?, child ? [child.x, child.y, child.opacity] : nil]
     sprite.update
   end

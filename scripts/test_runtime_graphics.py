@@ -14,13 +14,13 @@ def main():
  ap=argparse.ArgumentParser();ap.add_argument('project',type=Path);ap.add_argument('original_dll',type=Path);ap.add_argument('replacement_dll',type=Path);ap.add_argument('output',type=Path)
  a=ap.parse_args();out=a.output.resolve();out.mkdir(parents=True,exist_ok=False)
  exe=(a.project/'Game.exe').resolve();dll=a.replacement_dll.resolve();results=[]
- for case,probe in [('constructors','rgss_constructor_reference.rb'),('primitives','rgss_graphics_reference.rb'),('alpha','rgss_bitmap_alpha_reference.rb'),('effects','rgss_sprite_effects_reference.rb')]:
+ for case,probe in [('constructors','rgss_constructor_reference.rb'),('primitives','rgss_graphics_reference.rb'),('alpha','rgss_bitmap_alpha_reference.rb'),('effects','rgss_sprite_effects_reference.rb'),('sprite-interface','rgss_sprite_interface_reference.rb')]:
   command=[sys.executable,str(ROOT/'scripts/probe_original_types.py'),str(exe),str(a.original_dll.resolve()),str(out/(case+'-original')),'--probe',str(ROOT/'tests'/probe)]
   with (out/(case+'.log')).open('w') as log:subprocess.run(command,cwd=ROOT,check=True,stdout=log,stderr=subprocess.STDOUT)
   source=(ROOT/'tests'/probe).read_bytes()+b"\nFile.write('runtime-complete.txt','graphics,false,false'); sleep 0.5\n"
   result=run(exe,dll,out/(case+'-new'),'',source)
   before=records(out/(case+'-original/types-reference.txt'));after=records(out/(case+'-new/types-reference.txt'))
-  # Internal Ruby ivar names are diagnostic only; compare the observable damage child states.
+  # Every variable is listed there, Lunetile's own ones too; the sprite-interface case compares the original's.
   if case=='effects':before.pop('damage_fields');after.pop('damage_fields')
   differences=[key for key in before if before[key]!=after.get(key)]
   assert not differences,{'differences':differences}

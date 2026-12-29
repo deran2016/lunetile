@@ -1,5 +1,6 @@
 //! Lunetile tool logic shared by the `lunetile` CLI and the `lunetile-studio` GUI.
 pub mod check;
+pub mod engine;
 pub mod error;
 pub mod ini;
 pub mod marshal;

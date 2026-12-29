@@ -28,9 +28,17 @@
 
 namespace {
 using Microsoft::WRL::ComPtr;
+struct DeviceError:std::runtime_error {
+    HRESULT code;
+    DeviceError(HRESULT result,const char* message):std::runtime_error(message),code(result){}
+};
 void checked(HRESULT result, const char* operation) {
-    if (FAILED(result)) { char error[160]; sprintf_s(error,"%s failed (HRESULT 0x%08lx)",operation,result); throw std::runtime_error(error); }
+    if (FAILED(result)) { char error[160]; sprintf_s(error,"%s failed (HRESULT 0x%08lx)",operation,result); throw DeviceError(result,error); }
 }
+bool device_loss(HRESULT code){
+    return code==DXGI_ERROR_DEVICE_REMOVED||code==DXGI_ERROR_DEVICE_RESET||code==DXGI_ERROR_DEVICE_HUNG||code==DXGI_ERROR_DRIVER_INTERNAL_ERROR;
+}
+bool dispatch_messages();
 struct Surface {
     ComPtr<ID3D11Texture2D> texture;
     ComPtr<ID3D11RenderTargetView> target;
@@ -90,6 +98,12 @@ struct Renderer {
     HANDLE timer=nullptr;
     HANDLE frame_latency=nullptr;
     rgss_refresh::Clock refresh;
+    // Bitmaps keep their pixels in memory; a texture from an older generation is uploaded again.
+    UINT generation=1;
+    // The scene surface is blank after a recovery until the next present.
+    bool scene_lost=false,no_gpu=false;
+    enum Fault{NoFault,BeforeDraw,AtPresent};
+    int fault=NoFault;
     void surface(Surface& out) {
         D3D11_TEXTURE2D_DESC desc{};
         desc.Width=width;desc.Height=height;desc.MipLevels=desc.ArraySize=1;
@@ -105,16 +119,60 @@ struct Renderer {
         char name[512]{};WideCharToMultiByte(CP_UTF8,0,desc.Description,-1,name,sizeof(name)-1,nullptr,nullptr);
         runtime_log(std::string("GPU: ")+name);
     }
-    [[noreturn]] void present_failed(HRESULT result){
-        char error[320];
-        if(result==DXGI_ERROR_DEVICE_REMOVED||result==DXGI_ERROR_DEVICE_RESET||result==DXGI_ERROR_DEVICE_HUNG)
-            sprintf_s(error,"The graphics device stopped (Present 0x%08lx, reason 0x%08lx). A graphics driver update, reset or removal does this; restart the game.",result,device->GetDeviceRemovedReason());
-        else sprintf_s(error,"Present failed (HRESULT 0x%08lx)",result);
-        throw std::runtime_error(error);
+    void release_device(){
+        ready=false;frozen_valid=false;tile_active=false;tile_capacity=0;query_index=0;++generation;
+        // A window accepts one flip-model swap chain; unbind and flush so that the old one is really destroyed.
+        if(context)context->ClearState();
+        back.Reset();scene={};group={};frozen={};queries={};
+        vertex.Reset();pixel.Reset();constants.Reset();tile_vertex.Reset();tile_layout.Reset();tile_buffer.Reset();
+        sampler.Reset();raster.Reset();for(auto& state:blend)state.Reset();replace.Reset();
+        if(frame_latency){CloseHandle(frame_latency);frame_latency=nullptr;}
+        swap.Reset();
+        if(context)context->Flush();
+        context.Reset();device.Reset();
     }
-    void initialize() {
-        if(ready) return;
-        if(device) throw std::runtime_error("Renderer initialization previously failed");
+    void simulate(int point){if(fault==point){fault=NoFault;throw DeviceError(DXGI_ERROR_DEVICE_REMOVED,"Simulated graphics device loss");}}
+    bool lost(const std::exception& error){
+        auto* failure=dynamic_cast<const DeviceError*>(&error);
+        return (failure&&device_loss(failure->code))||(device&&FAILED(device->GetDeviceRemovedReason()));
+    }
+    // Returns false when the window closes while waiting. A driver that is being replaced has no usable
+    // adapter for some seconds, so hardware is retried before the software renderer takes over.
+    bool recover(const std::exception& error){
+        HRESULT reason=device?device->GetDeviceRemovedReason():S_OK;
+        char text[512];sprintf_s(text,"Graphics device lost: %s (reason 0x%08lx); recovering",error.what(),reason);runtime_log(text);
+        release_device();scene_lost=true;
+        ULONGLONG begin=GetTickCount64();
+        for(;;){
+            bool software=GetTickCount64()-begin>=10000;
+            try{initialize(software);break;}
+            catch(const std::exception& failure){
+                if(software){
+                    sprintf_s(text,"The graphics device stopped and could not be restored (%s). A graphics driver update, reset or removal does this; restart the game.",failure.what());
+                    throw std::runtime_error(text);
+                }
+            }
+            MsgWaitForMultipleObjectsEx(0,nullptr,250,QS_ALLINPUT,MWMO_INPUTAVAILABLE);
+            if(!dispatch_messages())return false;
+        }
+        sprintf_s(text,"Graphics device restored after %llu ms",GetTickCount64()-begin);runtime_log(text);
+        return true;
+    }
+    // Runs a device operation and repeats it from the start after a device loss.
+    template<class Action> bool guarded(Action action){
+        for(int attempt=0;;++attempt){
+            try{initialize();simulate(BeforeDraw);action();return true;}
+            catch(const std::exception& error){
+                if(attempt==3||!lost(error))throw;
+                if(!recover(error))return false;
+            }
+        }
+    }
+    void initialize(bool software=true){
+        if(ready)return;
+        try{create(software);}catch(...){release_device();throw;}
+    }
+    void create(bool software) {
         if(!window||!IsWindow(window)) throw std::runtime_error("Game window is unavailable");
         DXGI_SWAP_CHAIN_DESC desc{};
         desc.BufferDesc.Width=back_width;desc.BufferDesc.Height=back_height;
@@ -125,7 +183,13 @@ struct Renderer {
         desc.Windowed=TRUE;desc.SwapEffect=DXGI_SWAP_EFFECT_FLIP_DISCARD;
         if(refresh.high())desc.Flags=DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
         D3D_FEATURE_LEVEL level=D3D_FEATURE_LEVEL_11_0;
-        checked(D3D11CreateDeviceAndSwapChain(nullptr,D3D_DRIVER_TYPE_HARDWARE,nullptr,0,&level,1,D3D11_SDK_VERSION,&desc,&swap,&device,nullptr,&context),"D3D11 hardware device");
+        auto open=[&](D3D_DRIVER_TYPE type){return D3D11CreateDeviceAndSwapChain(nullptr,type,nullptr,0,&level,1,D3D11_SDK_VERSION,&desc,&swap,&device,nullptr,&context);};
+        HRESULT opened=no_gpu?DXGI_ERROR_UNSUPPORTED:open(D3D_DRIVER_TYPE_HARDWARE);
+        if(FAILED(opened)&&software){
+            char text[160];sprintf_s(text,"No usable graphics hardware (HRESULT 0x%08lx); using the slower software renderer",opened);runtime_log(text);
+            opened=open(D3D_DRIVER_TYPE_WARP);
+        }
+        checked(opened,"D3D11 device");
         if(refresh.high()){
             ComPtr<IDXGISwapChain2> paced;checked(swap.As(&paced),"Frame latency interface");
             checked(paced->SetMaximumFrameLatency(1),"Set frame latency");frame_latency=paced->GetFrameLatencyWaitableObject();
@@ -185,12 +249,18 @@ struct Renderer {
             checked(device->CreateQuery(&query,&q.start),"Create timestamp query");
             checked(device->CreateQuery(&query,&q.end),"Create timestamp query");
         }
-        timer=CreateWaitableTimerExW(nullptr,nullptr,CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,TIMER_ALL_ACCESS);
-        if(!timer) throw std::runtime_error("High resolution waitable timer unavailable");
-        QueryPerformanceFrequency(&frequency);QueryPerformanceCounter(&deadline);last_end=deadline;
+        if(!timer){
+            timer=CreateWaitableTimerExW(nullptr,nullptr,CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,TIMER_ALL_ACCESS);
+            if(!timer) throw std::runtime_error("High resolution waitable timer unavailable");
+            QueryPerformanceFrequency(&frequency);QueryPerformanceCounter(&deadline);last_end=deadline;
+        }
         ready=true;
     }
     void upload(Canvas* canvas){
+        if(canvas->generation!=generation){
+            if(canvas->view){canvas->view->Release();canvas->view=nullptr;}
+            if(canvas->texture){canvas->texture->Release();canvas->texture=nullptr;}
+        }
         if(!canvas->texture){
             D3D11_TEXTURE2D_DESC desc{};desc.Width=canvas->width;desc.Height=canvas->height;
             desc.MipLevels=desc.ArraySize=1;desc.SampleDesc.Count=1;desc.Format=DXGI_FORMAT_R8G8B8A8_UNORM;
@@ -198,6 +268,7 @@ struct Renderer {
             D3D11_SUBRESOURCE_DATA initial{canvas->pixels,static_cast<UINT>(canvas->width*4),0};
             checked(device->CreateTexture2D(&desc,&initial,&canvas->texture),"Create bitmap texture");
             checked(device->CreateShaderResourceView(canvas->texture,nullptr,&canvas->view),"Create bitmap view");
+            canvas->generation=generation;
             ++texture_creations;++upload_rects;upload_bytes+=static_cast<uint64_t>(canvas->width)*canvas->height*4;
         }else if(canvas->dirty){
             const auto& r=canvas->changed;
@@ -433,7 +504,7 @@ VALUE present(VALUE,VALUE commands,VALUE progress,VALUE mask_value,VALUE vague){
             VALUE clip=rb_ary_entry(command,20);if(!NIL_P(clip)){RECT area=rectangle(clip);IntersectRect(&d.clip,&viewport,&area);}
             d.state.extra[1]=RTEST(rb_ary_entry(command,21))?1.0f:0.0f;
         }else if(d.kind==1){viewport=rectangle(rb_ary_entry(command,1));RECT full{0,0,static_cast<LONG>(renderer.width),static_cast<LONG>(renderer.height)};IntersectRect(&viewport,&viewport,&full);d.clip=viewport;}
-        else if(d.kind==2){effect(d.state,rb_ary_entry(command,2),rb_ary_entry(command,3));d.state.extra[0]=1;d.clip=viewport;viewport={0,0,static_cast<LONG>(renderer.width),static_cast<LONG>(renderer.height)};}
+        else if(d.kind==2){effect(d.state,rb_ary_entry(command,2),rb_ary_entry(command,3));d.clip=viewport;viewport={0,0,static_cast<LONG>(renderer.width),static_cast<LONG>(renderer.height)};}
         else rb_raise(rb_eArgError,"Unknown rendering command");
     }
     renderer.expanded=count;
@@ -449,8 +520,8 @@ VALUE present(VALUE,VALUE commands,VALUE progress,VALUE mask_value,VALUE vague){
     if(mask&&(mask->disposed||!mask->pixels))rb_raise(rb_path2class("RGSSError"),"disposed transition bitmap while parsing");
     char failure[256]{};
     {
-        try{
-            auto& r=renderer;r.initialize();LARGE_INTEGER start{};QueryPerformanceCounter(&start);
+        try{renderer.guarded([&]{
+            auto& r=renderer;LARGE_INTEGER start{};QueryPerformanceCounter(&start);
             r.parse_ms=1000.0*(start.QuadPart-parse_start.QuadPart)/r.frequency.QuadPart;r.resize_back();
             r.batches={};r.batches.quads=tile_used;
             r.ensure_tiles(tile_used);r.upload_tiles(tile_used);
@@ -469,10 +540,16 @@ VALUE present(VALUE,VALUE commands,VALUE progress,VALUE mask_value,VALUE vague){
                 if(node.kind==3){auto& run=runs[node.index];r.upload(run.bitmap);r.draw(run.bitmap->view,tile_state,run.clip,0,false,run.count,run.first);continue;}
                 auto& d=draws[node.index];
                 if(d.kind==0){r.upload(d.bitmap);r.draw(d.bitmap->view,d.state,d.clip,d.blend);}
-                else if(d.kind==1){r.target(r.group.target.Get());const float clear[4]{};r.context->ClearRenderTargetView(r.group.target.Get(),clear);}
-                else{
-                    r.target(r.scene.target.Get());Constants contents=d.state;
-                    memset(contents.color,0,sizeof(contents.color));r.draw(r.group.view.Get(),contents,d.clip);
+                else if(d.kind==2){
+                    // Contents are already in the scene, blended with what lies behind the viewport. As in the original
+                    // runtimes, its tone and then its color change everything inside its rectangle.
+                    const auto* tone=d.state.tone;bool toned=tone[0]!=0||tone[1]!=0||tone[2]!=0||tone[3]!=0;
+                    if(toned&&d.clip.right>d.clip.left&&d.clip.bottom>d.clip.top){
+                        D3D11_BOX box{static_cast<UINT>(d.clip.left),static_cast<UINT>(d.clip.top),0,static_cast<UINT>(d.clip.right),static_cast<UINT>(d.clip.bottom),1};
+                        ID3D11ShaderResourceView* none=nullptr;r.context->PSSetShaderResources(0,1,&none);
+                        r.context->CopySubresourceRegion(r.group.texture.Get(),0,box.left,box.top,0,r.scene.texture.Get(),0,&box);
+                        Constants contents=d.state;memset(contents.color,0,sizeof(contents.color));r.draw(r.group.view.Get(),contents,d.clip,0,true);
+                    }
                     if(d.state.color[3]>0){Constants overlay=screen();memcpy(overlay.color,d.state.color,sizeof(overlay.color));overlay.extra[0]=3;r.draw(r.group.view.Get(),overlay,d.clip);}
                 }
             }
@@ -490,21 +567,27 @@ VALUE present(VALUE,VALUE commands,VALUE progress,VALUE mask_value,VALUE vague){
             LARGE_INTEGER before_present{};QueryPerformanceCounter(&before_present);
             r.scene_ms=1000.0*(before_present.QuadPart-start.QuadPart)/r.frequency.QuadPart;
             r.batches.scene_ms=r.scene_ms;
+            r.simulate(Renderer::AtPresent);
             HRESULT displayed=r.swap->Present(0,r.refresh.high()?DXGI_PRESENT_DO_NOT_WAIT:0);
             if(displayed==DXGI_ERROR_WAS_STILL_DRAWING||displayed==DXGI_STATUS_OCCLUDED)++r.refresh.dropped;
-            else{if(FAILED(displayed))r.present_failed(displayed);++r.refresh.presented;}
+            else{checked(displayed,"Present");++r.refresh.presented;}
             LARGE_INTEGER end{};QueryPerformanceCounter(&end);
             r.present_ms=1000.0*(end.QuadPart-before_present.QuadPart)/r.frequency.QuadPart;
             r.batches.present_ms=r.present_ms;
             r.render_ms=1000.0*(end.QuadPart-start.QuadPart)/r.frequency.QuadPart;
             r.render_cpu_ms=r.cpu_begin?(thread_cpu()-r.cpu_begin)/10000.0:0;
-            ++r.sequence;
-        }catch(const std::exception& e){strncpy_s(failure,e.what(),_TRUNCATE);}
+            ++r.sequence;r.scene_lost=false;
+        });}catch(const std::exception& e){strncpy_s(failure,e.what(),_TRUNCATE);}
     }
     RB_GC_GUARD(order_storage);RB_GC_GUARD(run_storage);
     RB_GC_GUARD(bitmap_roots);RB_GC_GUARD(storage);RB_GC_GUARD(commands);RB_GC_GUARD(mask_value);
     if(*failure)rb_raise(rb_path2class("RGSSError"),"%s",failure);
     return Qnil;
+}
+// Used while a lost device is being restored: no Ruby code may run and nothing may raise here.
+bool dispatch_messages(){
+    MSG message{};while(PeekMessageW(&message,nullptr,0,0,PM_REMOVE)){if(message.message==WM_QUIT)renderer.close=true;if(input_pretranslate(message))continue;TranslateMessage(&message);DispatchMessageW(&message);}
+    return !renderer.close&&IsWindow(renderer.window);
 }
 bool pump(){
     MSG message{};while(PeekMessageW(&message,nullptr,0,0,PM_REMOVE)){if(message.message==WM_QUIT)renderer.close=true;if(browser_pretranslate(message)||input_pretranslate(message))continue;ui_input_pretranslate(message);TranslateMessage(&message);DispatchMessageW(&message);}
@@ -545,7 +628,7 @@ VALUE tick(VALUE){
     }
     r.wait_ms=1000.0*(now.QuadPart-start.QuadPart)/r.frequency.QuadPart;r.last_end=now;r.last_cpu=thread_cpu();r.wait_cpu_ms=(r.last_cpu-cpu)/10000.0;++r.frame;return Qnil;
 }
-VALUE freeze_frame(VALUE){char failure[256]{};{try{renderer.initialize();ID3D11ShaderResourceView* empty[3]{};renderer.context->PSSetShaderResources(0,3,empty);renderer.context->CopyResource(renderer.frozen.texture.Get(),renderer.scene.texture.Get());renderer.frozen_valid=true;}catch(const std::exception& e){strncpy_s(failure,e.what(),_TRUNCATE);}}if(*failure)rb_raise(rb_path2class("RGSSError"),"%s",failure);return Qnil;}
+VALUE freeze_frame(VALUE){char failure[256]{};{try{renderer.guarded([]{ID3D11ShaderResourceView* empty[3]{};renderer.context->PSSetShaderResources(0,3,empty);renderer.context->CopyResource(renderer.frozen.texture.Get(),renderer.scene.texture.Get());renderer.frozen_valid=!renderer.scene_lost;});}catch(const std::exception& e){strncpy_s(failure,e.what(),_TRUNCATE);}}if(*failure)rb_raise(rb_path2class("RGSSError"),"%s",failure);return Qnil;}
 void fit_window(){
     auto& r=renderer;if(!r.window||r.fullscreen)return;
     MONITORINFO monitor{sizeof(MONITORINFO)};
@@ -578,12 +661,13 @@ VALUE resize_screen(VALUE,VALUE width,VALUE height){
         auto& r=renderer;UINT old_width=r.width,old_height=r.height;
         try{
             r.width=w;r.height=h;fit_window();browser_layout();
-            if(r.ready){
+            // A device restored here already has surfaces of the new size; creating them again is harmless.
+            if(r.ready)r.guarded([&]{
                 Surface scene,group,frozen;r.surface(scene);r.surface(group);r.surface(frozen);
                 r.target(nullptr);ID3D11ShaderResourceView* empty[3]{};r.context->PSSetShaderResources(0,3,empty);
                 r.scene=std::move(scene);r.group=std::move(group);r.frozen=std::move(frozen);
                 const float black[4]={0,0,0,1};r.context->ClearRenderTargetView(r.scene.target.Get(),black);
-            }
+            });
             r.frozen_valid=false;
         }catch(const std::exception& e){r.width=old_width;r.height=old_height;strncpy_s(failure,e.what(),_TRUNCATE);}
     }
@@ -613,10 +697,13 @@ VALUE should_render(VALUE){
     }
     char failure[256]{};bool ready=false;
     {try{
-        r.initialize();
-        // Give the previous presentation a bounded chance to release its slot within this tick.
-        DWORD budget=now.QuadPart-r.deadline.QuadPart<r.frequency.QuadPart/(r.rate*2)?1:0;
-        ready=WaitForSingleObject(r.frame_latency,budget)==WAIT_OBJECT_0;
+        r.guarded([&]{
+            // Give the previous presentation a bounded chance to release its slot within this tick.
+            DWORD budget=now.QuadPart-r.deadline.QuadPart<r.frequency.QuadPart/(r.rate*2)?1:0;
+            ready=WaitForSingleObject(r.frame_latency,budget)==WAIT_OBJECT_0;
+            // The slot of a removed device is never released, so nothing would reach Present again.
+            if(!ready)checked(r.device->GetDeviceRemovedReason(),"Frame slot");
+        });
     }catch(const std::exception& e){strncpy_s(failure,e.what(),_TRUNCATE);}}
     if(*failure)rb_raise(rb_path2class("RGSSError"),"%s",failure);
     if(!ready)++r.refresh.dropped;
@@ -670,8 +757,8 @@ VALUE scene_pixel(VALUE,VALUE vx,VALUE vy){
     int x=NUM2INT(vx),y=NUM2INT(vy);if(x<0||y<0||x>=static_cast<int>(renderer.width)||y>=static_cast<int>(renderer.height))rb_raise(rb_eArgError,"Pixel is outside the scene");
     unsigned char bytes[4]{};char failure[256]{};
     {
-        try{
-            auto& r=renderer;r.initialize();ComPtr<ID3D11Texture2D> staging;
+        try{renderer.guarded([&]{
+            auto& r=renderer;ComPtr<ID3D11Texture2D> staging;
             D3D11_TEXTURE2D_DESC desc{};desc.Width=desc.Height=desc.MipLevels=desc.ArraySize=1;
             desc.Format=DXGI_FORMAT_R8G8B8A8_UNORM;desc.SampleDesc.Count=1;desc.Usage=D3D11_USAGE_STAGING;desc.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
             checked(r.device->CreateTexture2D(&desc,nullptr,&staging),"Create diagnostic readback");
@@ -679,19 +766,29 @@ VALUE scene_pixel(VALUE,VALUE vx,VALUE vy){
             r.context->CopySubresourceRegion(staging.Get(),0,0,0,0,r.scene.texture.Get(),0,&box);
             D3D11_MAPPED_SUBRESOURCE data{};checked(r.context->Map(staging.Get(),0,D3D11_MAP_READ,0,&data),"Read scene pixel");
             memcpy(bytes,data.pData,4);r.context->Unmap(staging.Get(),0);
-        }catch(const std::exception& e){strncpy_s(failure,e.what(),_TRUNCATE);}
+        });}catch(const std::exception& e){strncpy_s(failure,e.what(),_TRUNCATE);}
     }
     if(*failure)rb_raise(rb_path2class("RGSSError"),"%s",failure);
     return rb_ary_new_from_args(4,INT2NUM(bytes[0]),INT2NUM(bytes[1]),INT2NUM(bytes[2]),INT2NUM(bytes[3]));
 }
+// Restores a lost device now; true means the scene must be drawn again before it is copied.
+VALUE restore(VALUE){
+    char failure[256]{};
+    {try{renderer.guarded([]{checked(renderer.device->GetDeviceRemovedReason(),"Graphics device");});}catch(const std::exception& e){strncpy_s(failure,e.what(),_TRUNCATE);}}
+    if(*failure)rb_raise(rb_path2class("RGSSError"),"%s",failure);
+    return renderer.scene_lost?Qtrue:Qfalse;
+}
+// Diagnostic: 1 loses the device at its next use, 2 after the next frame is drawn.
+VALUE simulate_loss(VALUE,VALUE point){int value=NUM2INT(point);if(value!=1&&value!=2)rb_raise(rb_eArgError,"Loss point must be 1 or 2");renderer.fault=value;return point;}
+VALUE simulate_no_gpu(VALUE,VALUE value){renderer.no_gpu=RTEST(value);return value;}
 VALUE snapshot(VALUE) {
     VALUE args[]{INT2NUM(renderer.width),INT2NUM(renderer.height)};
     VALUE bitmap=rb_class_new_instance(2,args,rb_path2class("Bitmap"));
     Canvas* canvas=canvas_get(bitmap);
     char failure[256]{};
     {
-        try {
-            auto& r=renderer;r.initialize();
+        try {renderer.guarded([&]{
+            auto& r=renderer;
             ComPtr<ID3D11Texture2D> staging;
             D3D11_TEXTURE2D_DESC desc{};r.scene.texture->GetDesc(&desc);
             desc.Usage=D3D11_USAGE_STAGING;desc.BindFlags=0;desc.CPUAccessFlags=D3D11_CPU_ACCESS_READ;desc.MiscFlags=0;
@@ -703,7 +800,7 @@ VALUE snapshot(VALUE) {
                 memcpy(canvas->pixels+static_cast<size_t>(y)*canvas->width*4,static_cast<unsigned char*>(data.pData)+static_cast<size_t>(y)*data.RowPitch,canvas->width*4);
             r.context->Unmap(staging.Get(),0);
             canvas_changed(canvas,0,0,canvas->width,canvas->height);
-        } catch(const std::exception& e) {strncpy_s(failure,e.what(),_TRUNCATE);}
+        });} catch(const std::exception& e) {strncpy_s(failure,e.what(),_TRUNCATE);}
     }
     if(*failure)rb_raise(rb_path2class("RGSSError"),"%s",failure);
     return bitmap;
@@ -721,6 +818,7 @@ void graphics_attach(HWND window){
     browser_attach(window);
     // Background pacing is test-only; normal games retain inactive-window pausing.
     wchar_t background[2]{};renderer.test_background=GetEnvironmentVariableW(L"LUNETILE_TEST_BACKGROUND",background,2)==1&&background[0]==L'1';
+    wchar_t no_gpu[2]{};renderer.no_gpu=GetEnvironmentVariableW(L"LUNETILE_TEST_NO_GPU",no_gpu,2)==1&&no_gpu[0]==L'1';
     using SetDpi=HANDLE(WINAPI*)(HANDLE);
     auto dpi=reinterpret_cast<SetDpi>(GetProcAddress(GetModuleHandleW(L"user32.dll"),"SetThreadDpiAwarenessContext"));
     if(dpi)renderer.previous_dpi=dpi(reinterpret_cast<HANDLE>(-4));
@@ -783,6 +881,9 @@ void init_graphics(){
     rb_define_singleton_method(rb_const_get(rb_cObject,rb_intern("RGSSXP")),"__order_display",RUBY_METHOD_FUNC(order_display),1);
     rb_define_singleton_method(graphics,"__scene_pixel",RUBY_METHOD_FUNC(scene_pixel),2);
     rb_define_singleton_method(graphics,"__snapshot",RUBY_METHOD_FUNC(snapshot),0);
+    rb_define_singleton_method(graphics,"__restore",RUBY_METHOD_FUNC(restore),0);
+    rb_define_singleton_method(graphics,"__simulate_device_loss",RUBY_METHOD_FUNC(simulate_loss),1);
+    rb_define_singleton_method(graphics,"__simulate_no_gpu",RUBY_METHOD_FUNC(simulate_no_gpu),1);
 #ifdef RGSS_VXA
     init_vxa_tile_cache();
     rb_define_singleton_method(graphics,"__reset",RUBY_METHOD_FUNC(reset_graphics),0);

@@ -1,5 +1,5 @@
 """Run the original launcher with only the independently built replacement DLL."""
-import argparse,ast,hashlib,json,shutil,subprocess,time,zlib
+import argparse,ast,hashlib,json,re,shutil,subprocess,time,zlib
 from pathlib import Path
 import psutil
 from runtime_validation import record_process
@@ -90,8 +90,35 @@ def compat(exe,dll,out,reports):
  source=(ROOT/'tests/rgss_compat_reference.rb').read_bytes()
  reports.append(run(exe,dll,out/'reference','',source+b"\nFile.write('runtime-complete.txt','compat,false,false')"))
  assert (out/'reference/compat-reference.txt').read_text()==(ROOT/'tests/runtime_compat_expected.txt').read_text()
+ for name,probe in (('constructors','rgss_constructor_reference'),('sprite_interface','rgss_sprite_interface_reference')):
+  source=(ROOT/f'tests/{probe}.rb').read_bytes()
+  reports.append(run(exe,dll,out/name,'',source+b"\nsleep 0.5\nFile.write('runtime-complete.txt','compat,false,false')"))
+  assert (out/name/'types-reference.txt').read_text()==(ROOT/f'tests/runtime_{name}_expected.txt').read_text(),name
  reports.append(run(exe,dll,out/'behaviour','',(ROOT/'tests/runtime_compat.rb').read_bytes()))
  reports.append(run(exe,dll,out/'audio','',(ROOT/'tests/runtime_audio_tolerance.rb').read_bytes()))
+
+def near(path,expected,tolerance):
+ """Recorded colours of the original runtime; it truncates where the GPU rounds, so a few steps may differ."""
+ def numbers(text):return [[int(value) for value in re.findall(r'(?<![\w-])-?\d+',line.split('\t',1)[1])] for line in text.splitlines()]
+ actual,wanted=path.read_text(),(ROOT/'tests'/expected).read_text()
+ assert [line.split('\t')[0] for line in actual.splitlines()]==[line.split('\t')[0] for line in wanted.splitlines()],path
+ for name,a,b in zip(wanted.splitlines(),numbers(actual),numbers(wanted)):
+  assert len(a)==len(b) and all(abs(x-y)<=tolerance for x,y in zip(a,b)),(path,name.split('\t')[0],a,b)
+
+def viewport_blend(launch,out,reports):
+ """Blending through viewports and the reach of their color and tone, as measured in both original runtimes."""
+ reports.append(launch(out,(ROOT/'tests/rgss_viewport_blend_reference.rb').read_bytes()+b'\n'+(ROOT/'tests/runtime_viewport_blend.rb').read_bytes()))
+ near(out/'types-reference.txt','runtime_viewport_blend_expected.txt',3)
+
+def device(launch,out,reports):
+ """Lost graphics devices and a PC without graphics hardware; launch(folder,source,**options) starts one engine."""
+ import os
+ source=(ROOT/'tests/runtime_device_loss.rb').read_bytes()
+ reports.append(launch(out/'loss',source,timeout=90))
+ reports.append(launch(out/'loss-120',source,timeout=90,high=True))
+ os.environ['LUNETILE_TEST_NO_GPU']='1'
+ try:reports.append(launch(out/'software',(ROOT/'tests/runtime_software_renderer.rb').read_bytes(),timeout=60))
+ finally:del os.environ['LUNETILE_TEST_NO_GPU']
 
 def main():
  ap=argparse.ArgumentParser();ap.add_argument('exe',type=Path);ap.add_argument('dll',type=Path);ap.add_argument('output',type=Path)
@@ -142,6 +169,8 @@ def main():
  expected=json.loads((ROOT/'tests/runtime_types_expected.json').read_text())
  assert records==expected,{'expected':expected,'actual':records}
  compat(exe,dll,out/'compat',reports)
+ device(lambda folder,source,high=False,**options:run(exe,dll,folder,'',source,timing_profile='stock120' if high else None,**options),out/'device',reports)
+ viewport_blend(lambda folder,source:run(exe,dll,folder,'',source),out/'viewport-blend',reports)
  reports.append(run(exe,dll,out/'ruby-error','',b'sleep 0.25; 1/0',True))
  reports.append(run(exe,dll,out/'ruby-exit','',b"at_exit { File.write('runtime-complete.txt','exit,false,false') }; sleep 0.25; exit"))
  (out/'summary.json').write_text(json.dumps(reports,indent=2))

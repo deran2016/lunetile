@@ -1,4 +1,5 @@
 //! Project paths and small shared helpers.
+use crate::engine::Engine;
 use crate::error::{Code, Error, Result};
 use crate::ini::{read_project_ini, TextEncoding};
 use crate::rgssad::{self, Archive};
@@ -42,7 +43,7 @@ pub fn is_relative_to(path: &Path, base: &Path) -> bool {
     path == base || path.starts_with(&(base + "\\"))
 }
 
-/// Accept the .rxdata file itself or a project folder (Game.ini Scripts= key).
+/// Accept the script archive itself or a project folder (Game.ini Scripts= key).
 pub fn scripts_path(target: &Path, ini_encoding: Option<TextEncoding>) -> Result<PathBuf> {
     if target.is_file() {
         return Ok(target.to_path_buf());
@@ -70,23 +71,20 @@ pub fn scripts_path(target: &Path, ini_encoding: Option<TextEncoding>) -> Result
             }
         }
     }
-    let path = target.join("Data/Scripts.rxdata");
-    if !path.is_file() {
-        return Err(Error::new(Code::UnsupportedProject, format!("No Data/Scripts.rxdata in {}", target.display())));
-    }
-    Ok(path)
+    let found = Engine::ALL.iter().map(|engine| target.join(engine.traits().scripts)).find(|path| path.is_file());
+    found.ok_or_else(|| Error::new(Code::UnsupportedProject, format!("No Data/Scripts.rxdata or Data/Scripts.rvdata2 in {}", target.display())))
 }
 
-/// Script archive bytes and where they came from. Like the runtime, Game.rgssad is read before loose files.
+/// Script archive bytes and where they came from. Like the runtime, an encrypted archive is read before loose files.
 pub fn read_scripts(target: &Path, ini_encoding: Option<TextEncoding>) -> Result<(String, Vec<u8>)> {
-    let archive_path = target.join("Game.rgssad");
-    if archive_path.is_file() {
+    if let Some(engine) = Engine::of_archive(target) {
+        let archive_path = target.join(engine.traits().archive);
         let mut name = None;
         if target.join("Game.ini").is_file() {
             let (ini, _) = read_project_ini(&std::fs::read(target.join("Game.ini"))?, ini_encoding)?;
             name = ini.get_ci("Game", "Scripts").filter(|value| !value.is_empty()).map(|value| value.replace('\\', "/"));
         }
-        let name = name.unwrap_or_else(|| "Data/Scripts.rxdata".into());
+        let name = name.unwrap_or_else(|| engine.traits().scripts.into());
         let archive = Archive::open(&archive_path)?;
         if archive.contains(&rgssad::normalize(name.as_bytes())) {
             return Ok((format!("{}:{name}", path_text(&archive_path)), archive.read(name.as_bytes())?));
@@ -200,6 +198,15 @@ pub fn walk(root: &Path) -> Result<Vec<Item>> {
     }
     items.sort_by_cached_key(|item| sort_key(&item.relative));
     Ok(items)
+}
+
+/// PurePath.suffix, lowercased.
+pub fn suffix(relative: &Path) -> String {
+    let name = relative.file_name().map(|name| name.to_string_lossy().to_string()).unwrap_or_default();
+    match name.rfind('.') {
+        Some(at) if at > 0 && at + 1 < name.len() => name[at..].to_lowercase(),
+        _ => String::new(),
+    }
 }
 
 /// Relative path with '/' separators (PurePath.as_posix()).

@@ -150,7 +150,7 @@ def expected_cases(report,prepackage=False):
  selected=report['selection'];mode=report['mode'];cases=['python']
  for engine in selected['engines']:
   cases += [engine+'.abi',engine+'.logic',engine+'.comfort']
-  if mode!='quick':cases += [engine+'.core',engine+'.save-restart',engine+'.lifecycle']+(['vxa.media','vxa.movie-lifecycle'] if engine=='vxa' else [])
+  if mode!='quick':cases += [engine+'.core',engine+'.converted',engine+'.save-restart',engine+'.lifecycle']+(['vxa.media','vxa.movie-lifecycle'] if engine=='vxa' else [])
   elif 'render' in selected['groups']:cases.append(engine+'.deterministic')
  if 'network' in selected['groups']:cases.append('network')
  if 'browser' in selected['groups']:cases.append('browser.smoke' if mode=='quick' else 'browser.full')

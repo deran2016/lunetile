@@ -3,7 +3,7 @@ import argparse,hashlib,json,os,shutil,subprocess,time
 from pathlib import Path
 import psutil
 from inspect_runtime import inspect
-from test_runtime import scripts
+from test_runtime import device,near,scripts,viewport_blend
 from rxdata import read
 from runtime_validation import record_process
 
@@ -68,6 +68,10 @@ File.write('runtime-complete.txt','VXA wide refresh')
  launch(out/'features',(ROOT/'tests/runtime_vxa_features.rb').read_bytes())
  launch(out/'compat',(ROOT/'tests/runtime_compat.rb').read_bytes())
  launch(out/'audio-tolerance',(ROOT/'tests/runtime_audio_tolerance.rb').read_bytes())
+ device(launch,out/'device',[])
+ viewport_blend(launch,out/'viewport-blend',[])
+ launch(out/'flash-data',(ROOT/'tests/rgss3_flash_reference.rb').read_bytes()+b"\nflash_reference\nmap=Tilemap.new;map.map_data=Table.new(20,13,4);map.flash_data=Table.new(20,13);map.flash_data[1,1]=0xF00;Graphics.update\nquad=map.instance_variable_get(:@__flash_bitmap);map.dispose;raise 'flash bitmap leaked' unless quad&.disposed?\nsleep 0.3\nFile.write('runtime-complete.txt','flash')")
+ near(out/'flash-data/types-reference.txt','runtime_vxa_flash_expected.txt',1)
  launch(out/'tilemap',(ROOT/'tests/fixtures/vxa_tilemap_reference.rb').read_bytes()+b'\n'+(ROOT/'tests/runtime_vxa_tilemap.rb').read_bytes(),timeout=180)
  launch(out/'native-cache',(ROOT/'tests/fixtures/vxa_tilemap_reference.rb').read_bytes()+b'\n'+(ROOT/'tests/runtime_vxa_cache.rb').read_bytes())
  launch(out/'tile-d3d',(ROOT/'tests/runtime_vxa_d3d.rb').read_bytes(),timeout=180)

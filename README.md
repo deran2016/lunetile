@@ -10,15 +10,15 @@
 
 > **실험 단계입니다.** 기본 스크립트를 쓰는 게임을 기준으로 검증했으며 모든 게임과 플러그인의 호환성을 보장하지 않습니다. 변환은 항상 원본과 분리된 복사본을 만듭니다.
 
-## 내 게임 바꾸기 (RPG Maker XP)
+## 내 게임 바꾸기
 
 [릴리스 페이지](https://github.com/deran2016/lunetile/releases)에서 **`Lunetile-Tools.exe`**를 받습니다(alpha.19부터). 설치할 것은 없습니다.
 
-1. 게임 폴더를 창에 끌어다 놓습니다.
+1. RPG Maker XP 게임 폴더를 창에 끌어다 놓습니다. VX Ace 게임은 alpha.20부터 됩니다.
 2. 신호등을 확인하고 **[바꾸기]**를 누릅니다. 원래 게임은 그대로 두고 옆에 새 폴더를 만듭니다.
 3. **[게임 해 보기]**로 실행하거나 **[친구에게 보낼 파일 만들기]**로 ZIP을 만듭니다.
 
-빨간불이 켜지거나 명령줄을 쓰고 싶다면 [Lunetile 도구 안내](docs/TOOLS.md)를 참고하세요. 아직 코드 서명이 없어 [Windows의 PC 보호 창](docs/TOOLS.md#그림-화면-도구)이 뜰 수 있습니다. VX Ace는 [명령줄 변환기](docs/VXA.md)를 사용합니다.
+빨간불이 켜지거나 명령줄을 쓰고 싶다면 [Lunetile 도구 안내](docs/TOOLS.md)를 참고하세요. 아직 코드 서명이 없어 [Windows의 PC 보호 창](docs/TOOLS.md#그림-화면-도구)이 뜰 수 있습니다.
 
 ## 바로 실행해 보기
 
@@ -42,9 +42,10 @@
 ## 한계
 
 - Windows 11 x64에서 검증했습니다. DLL은 32비트(x86)이며 64비트 실행기용이 아닙니다.
-- 사용자 스크립트는 `--custom-scripts`로 유지할 수 있지만 와이드 화면·120Hz와 함께 쓸 수 없습니다. 이벤트 안에 Ruby 코드가 있는 게임은 아직 변환하지 않습니다.
+- 사용자 스크립트와 이벤트 안의 Ruby 코드는 확인하고 선택하면 그대로 옮기며, 동작은 게임마다 직접 확인해야 합니다. 와이드 화면·120Hz는 기본 스크립트에만 맞춰지므로 사용자 스크립트의 화면 위치와 시간은 어긋날 수 있습니다. 수정된 기본 스크립트가 있는 게임은 변환하지 않습니다.
 - 원본 XP DLL의 전체 66개 함수, 편집기 기능, 구형 Ruby 네이티브 확장은 지원하지 않습니다. RGSS2(VX)는 대상이 아닙니다.
 - 새 저장은 원본 엔진에서 읽을 수 없습니다. 원본 게임과 저장은 그대로 남습니다.
+- 그래픽 장치 복구는 흉내 낸 장치 손실로 확인했으며, 실제 드라이버 재시작으로는 확인하지 않았습니다.
 - 물리 게임패드와 여러 모니터 간 DPI 변경은 확인하지 않았습니다. 모든 조건에서 원본보다 빠르다고 주장하지 않습니다. [alpha.16 비교 측정](docs/benchmarks/ALPHA16_VS_RGSS.md)
 
 게임이 오류로 멈추면 오류 창에 스크립트 위치와 기록 파일 경로가 나옵니다. [문제 제보](https://github.com/deran2016/lunetile/issues)에는 게임 폴더의 `rgssxp.log`와 `Lunetile.dll`의 SHA-256을 함께 적어 주세요.
@@ -71,7 +72,7 @@ Lunetile은 RPG Maker의 공식 제품이 아니며 개발사·권리자와 제�
 Lunetile runs games made with RPG Maker XP and VX Ace on current Windows with a new engine (Ruby 4, C++17, Direct3D 11) in place of the original RGSS DLL. It is experimental: it is verified against games that use the stock scripts, and it does not promise compatibility with every game or plugin.
 
 1. Download `Lunetile-Tools.exe` from the [releases page](https://github.com/deran2016/lunetile/releases) (from alpha.19). Nothing needs to be installed. Switch to English at the top right.
-2. Drop an RPG Maker XP game folder on the window and press **Convert**. The original folder is not changed; a copy is made next to it.
+2. Drop an RPG Maker XP game folder (or, from alpha.20, a VX Ace one) on the window and press **Convert**. The original folder is not changed; a copy is made next to it.
 3. Play the copy, or build a ZIP for your players.
 
-For VX Ace use the command-line converter described in [docs/VXA.md](docs/VXA.md). Most documentation is in Korean. When reporting a problem, attach `rgssxp.log` from the game folder and the SHA-256 of `Lunetile.dll`. Lunetile is MIT licensed and is not affiliated with or endorsed by the makers of RPG Maker.
+Most documentation is in Korean. When reporting a problem, attach `rgssxp.log` from the game folder and the SHA-256 of `Lunetile.dll`. Lunetile is MIT licensed and is not affiliated with or endorsed by the makers of RPG Maker.

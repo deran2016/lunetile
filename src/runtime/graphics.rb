@@ -388,7 +388,7 @@ module Graphics
     __tick
   end
   def self.freeze
-    __present(RGSSXP.scene_commands, -1.0, nil, 0.0) if __stock120
+    __present(RGSSXP.scene_commands, -1.0, nil, 0.0) if __stock120 || __restore
     __freeze
   end
   def self.transition(duration = 8, filename = '', vague = 40)

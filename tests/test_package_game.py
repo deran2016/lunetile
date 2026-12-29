@@ -119,4 +119,40 @@ class AssetTests(PackageBase):
   self.assertEqual(relaxed.returncode,0,relaxed.stderr);self.assertIn('from_script not found',relaxed.stdout)
   self.assertEqual(strict.returncode,1,strict.stderr)
 
+# Writes one known VX Ace asset reference per kind; ARGV[0] is the Data folder.
+VXA_FIXTURE=r'''
+%w[Table Color Tone Rect].each { |name| Object.const_set(name, Class.new { def self._load(raw); value = allocate; value.instance_variable_set(:@raw, raw); value; end; def _dump(_); @raw; end }) }
+def edit(name); path = "#{ARGV[0]}/#{name}.rvdata2"; value = Marshal.load(File.binread(path)); yield value; File.binwrite(path, Marshal.dump(value)); end
+def audio(kind, name); a = kind.new; a.name = name; a.volume = 100; a.pitch = 100; a; end
+def command(code, parameters); c = RPG::EventCommand.new; c.code = code; c.indent = 0; c.parameters = parameters; c; end
+route = RPG::MoveRoute.new; move = RPG::MoveCommand.new; move.code = 41; move.parameters = ['ghost', 0]; route.list = [move]; route.repeat = false; route.skippable = false
+page = RPG::Event::Page.new; page.graphic = RPG::Event::Page::Graphic.new; page.graphic.tile_id = 0; page.graphic.character_name = 'npc'; page.move_route = route
+page.list = [command(101, ['a face', 0, 0, 2]), command(231, [1, 'sign']), command(241, [audio(RPG::BGM, 'a theme')]), command(261, ['opening']), command(283, ['floor', 'wall']), command(284, ['sky', false, false, 0, 0]), command(322, [1, 'hero', 0, 'hero face', 0]), command(0, [])]
+event = RPG::Event.new; event.id = 7; event.name = 'E'; event.pages = [page]
+edit('Map001') { |map| map.events[7] = event; map.parallax_name = 'clouds'; map.specify_battleback = true; map.battleback1_name = 'grass'; map.battleback2_name = 'forest' }
+'''
+
+@unittest.skipUnless(RUBY.is_file() and (RUNTIME_BIN/'LunetileVXA.dll').is_file(),'runtime not built')
+class VXAPackageTests(unittest.TestCase):
+ def setUp(self):self.dir=Path(tempfile.mkdtemp());self.addCleanup(shutil.rmtree,self.dir)
+ def test_vxa_project(self):
+  from migrate_vxa import declarations
+  if not AVAILABLE:self.skipTest(SKIP_REASON)
+  project=self.dir/'Game';result=run('migrate',ROOT/'template-vxa',project);self.assertEqual(result.returncode,0,result.stderr)
+  helper=self.dir/'fixture.rb';helper.write_text(declarations()+VXA_FIXTURE,encoding='utf-8')
+  result=subprocess.run([str(RUBY),'--disable-gems',str(helper),str(project/'Data')],capture_output=True,text=True);self.assertEqual(result.returncode,0,result.stderr)
+  for name in ('Movies/opening.ogv','Graphics/Pictures/sign.png','System/RGSS301.dll','Movies/notes.txt'):
+   (project/name).parent.mkdir(parents=True,exist_ok=True);(project/name).write_bytes(b'x')
+  rtp=self.dir/'rtp';(rtp/'Graphics/System').mkdir(parents=True);(rtp/'Graphics/System/Window.png').write_bytes(b'x')
+  report=package(project,self.dir/'out.zip',rtp={'RPGVXAce':rtp});included={row['path'] for row in report['included']}
+  for name in ('LunetileVXA.dll','Game.exe','Game.ini','Data/Map001.rvdata2','Movies/opening.ogv'):self.assertIn(name,included)
+  reasons={row['path']:row['reason'] for row in report['excluded']}
+  self.assertEqual((reasons['System/RGSS301.dll'],reasons['Game.rvproj2'],reasons['Movies/notes.txt']),('original engine DLL','editor project file','not a game file (add it with --include)'))
+  missing={(row['folder'],row['name']):row['first_use'] for row in report['assets']['missing']}
+  for key in [('Graphics/Faces','a face'),('Audio/BGM','a theme'),('Graphics/Battlebacks1','floor'),('Graphics/Battlebacks2','wall'),('Graphics/Battlebacks1','grass'),('Graphics/Battlebacks2','forest'),('Graphics/Parallaxes','sky'),('Graphics/Parallaxes','clouds'),('Graphics/Characters','hero'),('Graphics/Faces','hero face'),('Graphics/Characters','npc')]:self.assertIn(key,missing)
+  self.assertEqual(missing[('Graphics/Characters','ghost')],'Map001.rvdata2 event 7 page 1 move 1')
+  self.assertNotIn(('Movies','opening'),missing);self.assertNotIn(('Graphics/Pictures','sign'),missing)
+  self.assertIn(('Graphics/System','Window'),{(row['folder'],row['name']) for row in report['assets']['rtp_only']})
+  self.assertIn('needs the RPG Maker VX Ace RTP (RPGVXAce)',zipfile.ZipFile(self.dir/'out.zip').read('out/README.txt').decode())
+
 if __name__=='__main__':unittest.main()

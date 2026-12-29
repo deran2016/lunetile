@@ -5,8 +5,10 @@ use std::path::{Path, PathBuf};
 
 const FILES: &[&str] = &[
     "build/runtime-native/bin/Release/Lunetile.dll",
+    "build/runtime-native/bin/Release/LunetileVXA.dll",
     "build/runtime-native/bin/Release/rgssxp-ruby.exe",
     "src/runtime/abi.json",
+    "src/runtime/abi_vxa.json",
     "src/runtime/migration_rules.json",
     "src/runtime/legacy_pacing.json",
     "src/runtime/rpg_schema.json",
@@ -14,11 +16,16 @@ const FILES: &[&str] = &[
     "src/runtime/script_compat.rb",
     "src/runtime/stock_timing.rb",
     "src/runtime/text.rb",
+    "src/runtime/vxa_entry.rb",
+    "src/runtime/vxa_schema.json",
+    "src/runtime/vxa_stock.rb",
     "src/runtime/vxa_stock_scripts.json",
     "src/runtime/widescreen.rb",
     "src/runtime/xp_entry.rb",
     "scripts/check_project_data.rb",
     "scripts/check_scripts.rb",
+    "scripts/check_vxa_data.rb",
+    "scripts/event_scripts.rb",
     "scripts/list_game_assets.rb",
     "LICENSE",
 ];

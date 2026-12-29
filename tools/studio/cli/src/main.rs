@@ -2,6 +2,7 @@
 //! Messages and exit codes follow the Python tools it replaces.
 use lunetile_core::error::Error;
 use lunetile_core::ini::TextEncoding;
+use lunetile_core::transform::Features;
 use lunetile_core::{check, migrate, package, project, resources, sync, update};
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -11,8 +12,10 @@ const USAGE: &str = "usage: lunetile <command> [options]
 
 commands:
   migrate SOURCE [OUTPUT] [--dll P] [--ruby P] [--data-encoding E] [--ini-encoding E]
-          [--widescreen] [--high-refresh] [--custom-scripts]
-      Copy an RPG Maker XP project to Lunetile; OUTPUT defaults to \"SOURCE (Lunetile)\".
+          [--widescreen] [--high-refresh] [--custom-scripts] [--event-scripts]
+      Copy an RPG Maker XP or VX Ace project to Lunetile; OUTPUT defaults to
+      \"SOURCE (Lunetile)\". --custom-scripts keeps user scripts, --event-scripts keeps
+      Ruby code inside events; both are checked, never run.
   check PROJECT [--ruby P] [--no-ruby] [--ini-encoding E] [--json]
       Report script problems before migration.
   sync export PROJECT FOLDER [--encoding E] [--force] [--ini-encoding E]
@@ -22,8 +25,8 @@ commands:
           [--ini-encoding E] [--strict]
       Build a ZIP for players from a converted project.
   update PROJECT [--dll P] [--ini-encoding E]
-      Replace an older Lunetile.dll in a converted project (the old file is kept in
-      migration/runtime-backup) and restore Game.ini after an RPG Maker XP save.
+      Replace an older Lunetile runtime in a converted project (the old file is kept in
+      migration/runtime-backup) and restore Game.ini after an RPG Maker save.
   toolkit
       Print the folder holding the extracted runtime and helpers.
 
@@ -98,7 +101,7 @@ fn stop(prefix: &str, error: Error, code: u8) -> ExitCode {
 }
 
 fn run_migrate(args: Args) -> Result<ExitCode, String> {
-    args.allow(&["--widescreen", "--high-refresh", "--custom-scripts"], &["--dll", "--ruby", "--data-encoding", "--ini-encoding"])?;
+    args.allow(&["--widescreen", "--high-refresh", "--custom-scripts", "--event-scripts"], &["--dll", "--ruby", "--data-encoding", "--ini-encoding"])?;
     let positional = args.positional(1..=2)?;
     let source = PathBuf::from(&positional[0]);
     let output = positional.get(1).map(PathBuf::from).unwrap_or_else(|| migrate::default_output(&source));
@@ -108,15 +111,22 @@ fn run_migrate(args: Args) -> Result<ExitCode, String> {
         ruby: ruby.as_deref(),
         data_encoding: args.encoding("--data-encoding")?,
         ini_encoding: args.encoding("--ini-encoding")?,
-        widescreen: args.flag("--widescreen"),
-        high_refresh: args.flag("--high-refresh"),
-        custom_scripts: args.flag("--custom-scripts"),
+        features: Features {
+            widescreen: args.flag("--widescreen"),
+            high_refresh: args.flag("--high-refresh"),
+            custom_scripts: args.flag("--custom-scripts"),
+            event_scripts: args.flag("--event-scripts"),
+        },
     };
     Ok(match migrate::migrate(&source, &output, &options) {
         Ok(manifest) => {
             let scripts = manifest["scripts"].as_array().unwrap();
             let changed = scripts.iter().filter(|row| row["changes"].as_array().is_some_and(|changes| !changes.is_empty())).count();
             println!("Project copy created: {}\n{} scripts validated; {changed} entries changed; original files preserved", output.display(), scripts.len());
+            let warnings = ["custom_script_findings", "event_script_findings"].iter().filter_map(|key| manifest[*key].as_array()).flatten().filter(|row| row["level"] != "info").count();
+            if warnings > 0 {
+                println!("{warnings} warnings in kept custom and event scripts: see migration/script-report.txt");
+            }
             ExitCode::SUCCESS
         }
         Err(error) => stop("Migration stopped", error, 1),
@@ -258,13 +268,14 @@ fn run_update(args: Args) -> Result<ExitCode, String> {
     let dll = args.value("--dll").map(PathBuf::from);
     Ok(match update::update(Path::new(&positional[0]), dll.as_deref(), args.encoding("--ini-encoding")?) {
         Ok(result) => {
+            let dll = result.engine.traits().dll;
             if result.library_restored {
-                println!("Game.ini selects Lunetile.dll again");
+                println!("Game.ini selects {dll} again");
             }
             if result.from.as_deref() == Some(result.to.as_str()) {
-                println!("Lunetile.dll is already current: {}", result.to);
+                println!("{dll} is already current: {}", result.to);
             } else {
-                println!("Lunetile.dll updated: {} -> {}", result.from.as_deref().unwrap_or("missing"), result.to);
+                println!("{dll} updated: {} -> {}", result.from.as_deref().unwrap_or("missing"), result.to);
             }
             if let Some(backup) = result.backup {
                 println!("Previous file kept as {}", backup.display());

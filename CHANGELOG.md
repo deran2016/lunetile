@@ -2,6 +2,19 @@
 
 버전마다 사용자에게 보이는 변화만 적습니다. 자세한 설명은 각 릴리스 문서에 있습니다.
 
+## v0.1.0-alpha.20 (2026-12-30)
+
+[릴리스 설명](docs/releases/v0.1.0-alpha.20.md)
+
+- 추가: `Lunetile-Tools.exe`와 `lunetile`의 모든 기능이 RPG Maker VX Ace 게임도 처리
+- 추가: 이벤트 안에 Ruby 코드가 있는 게임을 확인 후 변환(`--event-scripts`)
+- 추가: 사용자 스크립트가 있는 게임에서 와이드 화면·120Hz 선택, VX Ace 게임의 `--custom-scripts`. 살펴볼 곳은 `migration/script-report.txt`에 기록
+- 추가: 그래픽 장치가 끊기면 다시 연결해 게임을 계속하고, 쓸 수 있는 GPU가 없으면 소프트웨어 렌더러로 시작
+- 추가: VX Ace `Tilemap#flash_data`
+- 변경: 긴 음악은 재생하면서 디코딩. 약 12분이 넘는 음악에서 나던 오류가 없어짐
+- 수정: 뷰포트 안의 가산·감산 합성과 뷰포트 색조가 배경에도 원본처럼 적용됨
+- 수정: XP `RPG::Sprite`의 메서드 이름과 인자, 데이터 클래스의 초깃값을 원본에 맞춤
+
 ## v0.1.0-alpha.19 (2026-12-20)
 
 [릴리스 설명](docs/releases/v0.1.0-alpha.19.md)

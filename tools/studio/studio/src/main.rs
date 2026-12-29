@@ -1,4 +1,4 @@
-//! Lunetile 도구: one window that converts, plays and packages RPG Maker XP games.
+//! Lunetile 도구: one window that converts, plays and packages RPG Maker XP and VX Ace games.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod app;
 mod messages;

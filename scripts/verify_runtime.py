@@ -238,6 +238,7 @@ def verify(args):
    from test_runtime_comfort import verify as comfort_verify
    validator.case(engine+'.comfort',lambda f,e=engine:comfort_verify(e,runtime,projects/e,f))
    if args.mode!='quick':
+    validator.case(engine+'.converted',lambda f,e=engine:validator.command(py+['scripts/test_converted_games.py',str(f/'native'),'--engine',e,'--runtime',str(runtime)],f))
     validator.case(engine+'.save-restart',lambda f,e=engine:save_restart(e,runtime,projects/e,f))
     validator.case(engine+'.lifecycle',lambda f,e=engine:lifecycle(e,runtime,f))
     if engine=='vxa':

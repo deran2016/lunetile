@@ -28,7 +28,6 @@ float4 ps(Vertex v):SV_TARGET{
  float4 value=image.Sample(nearest,v.uv);
  if(extra.x==4)return output_color(value);
  if(extra.x==2){float p=extra.z;if(extra.w>=0){float m=mask_image.Sample(nearest,v.uv).r;p=saturate((p*(1+extra.w)-m)/max(extra.w,0.0001));}return output_color(lerp(old_image.Sample(nearest,v.uv),value,p));}
- if(extra.x==1&&value.a>0)value.rgb/=value.a;
  float gray=dot(value.rgb,float3(0.299,0.587,0.114));
  value.rgb=saturate(lerp(value.rgb,gray.xxx,tone.w)+tone.xyz);
  value.rgb=lerp(value.rgb,color.rgb,color.a);value.a*=origin.z;

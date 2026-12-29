@@ -210,7 +210,10 @@ module Graphics
   class << self
     attr_reader :brightness
     def brightness=(value); @brightness = [[value.to_int,0].max,255].min; end
-    def snap_to_bitmap; __snapshot; end
+    def snap_to_bitmap
+      __present(RGSSXP.scene_commands, -1.0, nil, 0.0) if __restore
+      __snapshot
+    end
   end
 end
 module RGSSXP

@@ -1,5 +1,65 @@
 # 독립 저장소 분리 검증
 
+## 2026-12-29 alpha.20 준비: 장치 복구·스트리밍·스크립트 호환·VX Ace 도구 (로컬, 커밋·게시 전)
+
+변경 내용은 [alpha.20 릴리스 설명](releases/v0.1.0-alpha.20.md)에 있습니다. 아래 결과는 모두 다음 파일로 얻었습니다. 화면 확인만 예외이며 그 절에 적었습니다.
+
+| 파일 | SHA-256 |
+|---|---|
+| `Lunetile.dll` | `a58d7b72d2f49567ed3187d5193c90a071f452a0ca986765a4e5dd0943cd2178` |
+| `LunetileVXA.dll` | `294e5f1098cc35f6b460b79b4d8cbccad9393b823819442e5afd66ce413cf61d` |
+| `rgssxp-ruby.exe` | `7b656d41538360c99c0452e6b433e12af573be64471ad2ece629478e8f7f2ae1` |
+| `lunetile-studio.exe` | `1a184a23b46e211350a4e2a1e59f70c6177e7ba890c1143844fe60d032714d45` |
+| `lunetile.exe` | `da203bdd4abddbd732ccdec65302e51d6b05d7136c0ae5d8cc9d40c067e7f239` |
+
+### 자동 검사
+
+| 명령 | 결과 |
+|---|---|
+| `scripts/build_runtime.ps1` | 성공 |
+| `scripts/inspect_runtime.py` (XP·`--engine vxa`·`--engine helper`) | 통과 |
+| `cargo +1.94.0 test --locked --manifest-path tools/studio/Cargo.toml` | 37 passed |
+| `cargo +1.94.0 clippy … --all-targets -- -D warnings` | 경고 없음 |
+| `scripts/verify_runtime.py build/alpha20-release-2 --mode release` | PASS, 505초, 게임 프로세스 117개. Python 단위 테스트 308개(건너뜀 없음), 흉내 낸 장치 손실, 소프트웨어 렌더러, VX Ace 매체·영상, 통신, 브라우저 포함. MMO 배포본 검사는 선택 항목이라 실행하지 않음 |
+| `scripts/test_runtime_audio.py` | 통과. 긴 음악 스트리밍 포함 |
+| `scripts/test_runtime_vxa.py … --stock` | 통과 |
+| `scripts/test_converted_games.py` | 통과. 사용자 스크립트와 이벤트 Ruby가 있는 XP·VX Ace 게임을 원래 설정과 와이드·120Hz로 변환해 실행 |
+| `scripts/test_runtime_order.py` | 원본 DLL과 순서 230개, 이벤트 33개 일치 |
+| `scripts/test_runtime_graphics.py`, `test_runtime_graphics_extended.py` | 통과 |
+| `scripts/test_example_server.py` | 90 passed |
+| `scripts/collect_rust_notices.py --check` | 최신 |
+| `cargo audit` 0.23.0 (도구·예제 서버) | `zbus`를 올린 뒤 취약점 0건. 관리 중단·철회 경고 5건은 GUI 라이브러리에 남아 있음 |
+
+### 표시 성능
+
+`scripts/benchmark_runtime_client.py … --baseline build/alpha19-baseline --profile render`로 alpha.19 DLL과 번갈아 세 번씩 쟀습니다. 120Hz에서 프레임당 CPU 시간(`total_ms` 평균)의 중앙값입니다.
+
+| 엔진 | 장면 | alpha.19 | alpha.20 | 비율 |
+|---|---|---|---|---|
+| XP | 정지 | 0.405ms | 0.402ms | 0.99 |
+| XP | 이동 | 0.408ms | 0.398ms | 0.98 |
+| VX Ace | 정지 | 0.519ms | 0.523ms | 1.01 |
+| VX Ace | 이동 | 0.522ms | 0.531ms | 1.02 |
+
+GPU 시간 평균은 0.75~1.00배, 프레임당 할당 수는 같습니다. CPU p99는 1.00~1.08배로 흔들렸습니다. 표시 속도는 모든 120Hz 측정에서 119.9FPS 이상이었습니다. 화면에 실제로 나온 시점은 재지 않았습니다.
+
+### 실패했다가 고친 검사
+
+- 이 PC의 도구 세션에서 런타임 빌드가 `'verconf.bat'` 오류로 멈췄습니다. 그 세션에만 있던 환경 변수 `NoDefaultCurrentDirectoryInExePath`가 원인이며, 빌드 프로세스에서 빼면 성공합니다. 저장소의 빌드 스크립트는 바꾸지 않았습니다.
+- VX Ace 타일맵을 지워도 `flash_data`용 비트맵이 남았습니다. 함께 지우도록 고치고 검사를 추가했습니다.
+- `cargo audit`가 `zbus` 5.19.0의 `RUSTSEC-2026-0724`를 알렸습니다. Linux에서만 쓰는 의존성이라 Windows 도구에는 들어가지 않습니다. `Cargo.lock`에서 `zbus` 5.19.1과 `zbus_macros` 5.19.2로 올렸습니다.
+- `test_runtime_order.py`에 변환한 게임을 넣어 한 번 실패했습니다. 이 검사는 원본 프로젝트를 받으므로 `template-xp` 복사본으로 다시 실행했습니다.
+
+### 도구 화면
+
+실제 창에서는 `zbus`를 올리기 전 빌드로 사용자 스크립트와 이벤트 코드가 있는 XP 게임의 검사 화면까지만 봤습니다. 동의하기 전에는 [바꾸기]가 꺼져 있었습니다. 나머지는 창 없이 화면을 그리고 단추 위치를 눌러 보는 테스트 `both_engines_convert_and_recover_by_clicking`으로 두 엔진에서 확인했습니다. 코드 위치 펼치기, 동의, 와이드·120Hz 경고, 변환, [설정 다시 맞추기], 영어 전환이 들어 있습니다. 이 테스트는 [게임 해 보기], [폴더 열기], [친구에게 보낼 파일 만들기]를 누르지 않습니다.
+
+### 확인하지 않은 것
+
+- 실제 드라이버 재시작으로 생기는 장치 손실
+- 다른 PC와 실제 사용자 게임의 장시간 플레이
+- GitHub Actions에서의 실행
+
 ## 2026-12-20 alpha.19 준비: 안정성·호환성·도구·CI (로컬, 커밋·게시 전)
 
 변경 내용은 [alpha.19 릴리스 설명](releases/v0.1.0-alpha.19.md)에 있습니다. 아래 결과는 모두 다음 파일로 얻었습니다.

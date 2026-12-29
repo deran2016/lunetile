@@ -1,11 +1,12 @@
-//! Package a converted XP project into a ZIP for players, with license notices and an asset
-//! report (port of scripts/package_game.py). Read-only for the project; the same input gives a
+//! Package a converted project into a ZIP for players, with license notices and an asset
+//! report. Read-only for the project; the same input gives a
 //! byte-identical ZIP.
+use crate::engine::Engine;
 use crate::error::{Code, Error, Result};
 use crate::ini::{read_project_ini, TextEncoding};
 use crate::marshal;
-use crate::migrate::{detect_engine, pipe_text, rpg_declarations, write_text, Engine, ORIGINAL_DLL, ORIGINAL_EXE};
-use crate::project::{absolute, is_relative_to, json_dump, path_text, posix, resolve, sha256_file, sort_key, splitlines, walk, TempDir};
+use crate::migrate::{detect_engine, pipe_text, rpg_declarations, vxa_declarations, write_text};
+use crate::project::{absolute, is_relative_to, json_dump, path_text, posix, resolve, sha256_file, sort_key, splitlines, suffix, walk, TempDir};
 use crate::resources::{self, Toolkit};
 use crate::rgssad::{self, Archive};
 use crate::zipfile::{self, Source};
@@ -18,7 +19,8 @@ use std::path::{Path, PathBuf};
 const GRAPHICS: &[&str] = &[".png", ".jpg", ".jpeg", ".bmp"];
 const AUDIO: &[&str] = &[".ogg", ".wav", ".mp3", ".wma", ".mid", ".midi"];
 const FONTS: &[&str] = &[".ttf", ".otf", ".ttc"];
-const ROOT_FILES: &[&str] = &["game.exe", "game.ini", "lunetile.dll", "game.rgssad"];
+const MOVIES: &[&str] = &[".ogv"];
+/// RPG::Cache methods of XP and the folder each one reads.
 const CACHE_FOLDERS: &[(&str, &str)] = &[
     ("animation", "Animations"),
     ("autotile", "Autotiles"),
@@ -35,15 +37,32 @@ const CACHE_FOLDERS: &[(&str, &str)] = &[
     ("transition", "Transitions"),
     ("windowskin", "Windowskins"),
 ];
+/// Cache methods of the stock VX Ace scripts.
+const VXA_CACHE_FOLDERS: &[(&str, &str)] = &[
+    ("animation", "Animations"),
+    ("battleback1", "Battlebacks1"),
+    ("battleback2", "Battlebacks2"),
+    ("battler", "Battlers"),
+    ("character", "Characters"),
+    ("face", "Faces"),
+    ("parallax", "Parallaxes"),
+    ("picture", "Pictures"),
+    ("system", "System"),
+    ("tileset", "Tilesets"),
+    ("title1", "Titles1"),
+    ("title2", "Titles2"),
+];
 
 fn package_error(code: Code, message: impl Into<String>) -> Error {
     Error::new(code, message)
 }
 
 /// Folder -> extensions packed from it (any depth). Matches the runtime's lookup lists in graphics.rb/audio.rb.
-fn folder_extensions(folder: &str) -> Option<&'static [&'static str]> {
+fn folder_extensions(engine: Engine, folder: &str) -> Option<&'static [&'static str]> {
     match folder {
+        "data" if engine == Engine::Vxa => Some(&[".rvdata2"]),
         "data" => Some(&[".rxdata"]),
+        "movies" if engine == Engine::Vxa => Some(MOVIES),
         "graphics" => Some(GRAPHICS),
         "audio" => Some(AUDIO),
         "fonts" => Some(FONTS),
@@ -53,15 +72,6 @@ fn folder_extensions(folder: &str) -> Option<&'static [&'static str]> {
 
 fn lower_parts(relative: &Path) -> Vec<String> {
     sort_key(relative)
-}
-
-/// PurePath.suffix, lowercased.
-fn suffix(relative: &Path) -> String {
-    let name = relative.file_name().map(|name| name.to_string_lossy().to_string()).unwrap_or_default();
-    match name.rfind('.') {
-        Some(at) if at > 0 && at + 1 < name.len() => name[at..].to_lowercase(),
-        _ => String::new(),
-    }
 }
 
 pub fn exclusion_reason(relative: &Path) -> &'static str {
@@ -80,28 +90,29 @@ pub fn exclusion_reason(relative: &Path) -> &'static str {
         "backup"
     } else if name.contains(".tmp-") {
         "temporary save file"
-    } else if name == "game.rxproj" {
+    } else if name == "game.rxproj" || name == "game.rvproj2" {
         "editor project file"
-    } else if ["rgss104e.dll", "rgss103j.dll", "rgss102e.dll", "rgss100j.dll"].contains(&name.as_str()) {
+    } else if ["rgss104e.dll", "rgss103j.dll", "rgss102e.dll", "rgss100j.dll", "rgss301.dll", "rgss300.dll"].contains(&name.as_str()) {
         "original engine DLL"
     } else {
         "not a game file (add it with --include)"
     }
 }
 
-pub fn packed(relative: &Path) -> bool {
+pub fn packed(engine: Engine, relative: &Path) -> bool {
     let parts = lower_parts(relative);
     if parts.len() == 1 {
-        return ROOT_FILES.contains(&parts[0].as_str());
+        let traits = engine.traits();
+        return ["Game.exe", "Game.ini", traits.dll, traits.archive].iter().any(|name| name.to_lowercase() == parts[0]);
     }
-    match folder_extensions(&parts[0]) {
+    match folder_extensions(engine, &parts[0]) {
         Some(extensions) => extensions.contains(&suffix(relative).as_str()) && (parts[0] != "data" || parts.len() == 2),
         None => false,
     }
 }
 
 /// (included relative paths, excluded [{path, reason}]). Links are refused, as in migration.
-pub fn collect(project: &Path, includes: &[PathBuf]) -> Result<(Vec<PathBuf>, Vec<Value>)> {
+pub fn collect(engine: Engine, project: &Path, includes: &[PathBuf]) -> Result<(Vec<PathBuf>, Vec<Value>)> {
     let mut extra = HashSet::new();
     for item in includes {
         let joined = project.join(item);
@@ -127,7 +138,7 @@ pub fn collect(project: &Path, includes: &[PathBuf]) -> Result<(Vec<PathBuf>, Ve
         if !item.is_file {
             continue;
         }
-        if packed(&item.relative) || extra.contains(&sort_key(&item.relative)) {
+        if packed(engine, &item.relative) || extra.contains(&sort_key(&item.relative)) {
             included.push(item.relative);
         } else {
             excluded.push(json!({"path": posix(&item.relative), "reason": exclusion_reason(&item.relative)}));
@@ -137,49 +148,49 @@ pub fn collect(project: &Path, includes: &[PathBuf]) -> Result<(Vec<PathBuf>, Ve
 }
 
 pub struct Settings {
+    pub engine: Engine,
     pub encoding: String,
     pub scripts: String,
     pub rtp: Vec<String>,
 }
 
 pub fn check_project(project: &Path, ini_encoding: Option<TextEncoding>) -> Result<Settings> {
-    if detect_engine(project, None, ini_encoding)? != Engine::Xp {
-        return Err(package_error(Code::UnsupportedProject, "Only converted XP projects are supported"));
-    }
+    let engine = detect_engine(project, None, ini_encoding)?;
+    let traits = engine.traits();
     let (ini, _) = read_project_ini(&std::fs::read(project.join("Game.ini"))?, ini_encoding)?;
     let section = ini.sections.iter().map(|(name, _)| name.clone()).find(|name| name.to_lowercase() == "game");
-    let Some(section) = section.filter(|section| ini.get(section, "Library").unwrap_or("").to_lowercase() == "lunetile.dll") else {
-        return Err(package_error(Code::NotConverted, "Game.ini does not select Lunetile.dll; convert the project with lunetile migrate first"));
+    let Some(section) = section.filter(|section| ini.get(section, "Library").unwrap_or("").to_lowercase() == traits.dll.to_lowercase()) else {
+        return Err(package_error(Code::NotConverted, format!("Game.ini does not select {}; convert the project with lunetile migrate first", traits.dll)));
     };
-    if sha256_file(&project.join("Game.exe"))? != ORIGINAL_EXE {
+    if sha256_file(&project.join("Game.exe"))? != engine.launcher() {
         return Err(package_error(Code::Runtime, "Game.exe does not match the verified original launcher"));
     }
-    let dll = project.join("Lunetile.dll");
-    if !dll.is_file() || sha256_file(&dll)? == ORIGINAL_DLL {
-        return Err(package_error(Code::Runtime, "Lunetile.dll is missing or is the original RGSS DLL"));
+    let dll = project.join(traits.dll);
+    if !dll.is_file() || sha256_file(&dll)? == engine.original_dll() {
+        return Err(package_error(Code::Runtime, format!("{} is missing or is the original RGSS DLL", traits.dll)));
     }
-    pe::inspect(&std::fs::read(&dll)?, resources::text("src/runtime/abi.json"))?;
+    pe::inspect(&std::fs::read(&dll)?, resources::text(traits.abi))?;
     let encoding = ini.sections.iter().find(|(name, _)| name.to_lowercase() == "rgssxp").and_then(|(name, _)| ini.get(name, "DataEncoding")).filter(|value| !value.is_empty()).unwrap_or("UTF-8").to_string();
-    let scripts = ini.get(&section, "Scripts").unwrap_or("Data/Scripts.rxdata").replace('\\', "/");
-    let rtp = ["RTP1", "RTP2", "RTP3"].iter().map(|key| ini.get(&section, key).unwrap_or("").trim().to_string()).filter(|name| !name.is_empty()).collect();
-    Ok(Settings { encoding, scripts, rtp })
+    let scripts = ini.get(&section, "Scripts").unwrap_or(traits.scripts).replace('\\', "/");
+    let rtp = traits.rtp_keys.iter().map(|key| ini.get(&section, key).unwrap_or("").trim().to_string()).filter(|name| !name.is_empty()).collect();
+    Ok(Settings { engine, encoding, scripts, rtp })
 }
 
 /// Installed RTP folder. LUNETILE_RTP_PATHS ("Name=folder;...") replaces the registry for tests.
-pub fn rtp_path(name: &str) -> Option<PathBuf> {
+pub fn rtp_path(engine: Engine, name: &str) -> Option<PathBuf> {
     if let Ok(paths) = std::env::var("LUNETILE_RTP_PATHS") {
         let path = paths.split(';').filter_map(|pair| pair.split_once('=')).find(|(key, _)| *key == name).map(|(_, path)| PathBuf::from(path))?;
         return path.is_dir().then_some(path);
     }
-    registry_rtp_path(name)
+    registry_rtp_path(engine.traits().rtp_registry, name)
 }
 
-/// RTP folder from HKLM\SOFTWARE\Enterbrain\RGSS\RTP (32-bit view).
+/// RTP folder from the engine's HKLM key (32-bit view).
 #[cfg(windows)]
-fn registry_rtp_path(name: &str) -> Option<PathBuf> {
+fn registry_rtp_path(key: &str, name: &str) -> Option<PathBuf> {
     use windows_sys::Win32::System::Registry::{RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_32KEY, REG_EXPAND_SZ, REG_SZ};
     let wide = |text: &str| text.encode_utf16().chain([0]).collect::<Vec<u16>>();
-    let (path, value_name) = (wide(r"SOFTWARE\Enterbrain\RGSS\RTP"), wide(name));
+    let (path, value_name) = (wide(key), wide(name));
     let mut key: HKEY = std::ptr::null_mut();
     // SAFETY: valid NUL-terminated strings and out-pointers; the key is closed below.
     unsafe {
@@ -205,22 +216,23 @@ fn registry_rtp_path(name: &str) -> Option<PathBuf> {
 }
 
 #[cfg(not(windows))]
-fn registry_rtp_path(_name: &str) -> Option<PathBuf> {
+fn registry_rtp_path(_key: &str, _name: &str) -> Option<PathBuf> {
     None
 }
 
 pub type Reference = (String, String, String);
 
-/// [(folder, name, where)] from Data/*.rxdata (or the archive's data) via list_game_assets.rb.
+/// [(folder, name, where)] from the data files (or the archive's data) via list_game_assets.rb.
 pub fn data_references(project: &Path, archive: Option<&Archive>, settings: &Settings, ruby_exe: &Path) -> Result<Vec<Reference>> {
     ruby::check(ruby_exe)?;
+    let extension = settings.engine.traits().data_extension;
     let directory = TempDir::new("lunetile-assets-")?;
     let data = directory.path.join("data");
     std::fs::create_dir(&data)?;
     if let Ok(listing) = std::fs::read_dir(project.join("Data")) {
         for entry in listing {
             let entry = entry?;
-            if entry.file_name().to_string_lossy().to_lowercase().ends_with(".rxdata") && entry.file_type()?.is_file() {
+            if entry.file_name().to_string_lossy().to_lowercase().ends_with(extension) && entry.file_type()?.is_file() {
                 std::fs::write(data.join(entry.file_name()), std::fs::read(entry.path())?)?;
             }
         }
@@ -228,7 +240,7 @@ pub fn data_references(project: &Path, archive: Option<&Archive>, settings: &Set
     // The runtime reads the archive before loose files, so archive data wins.
     if let Some(archive) = archive {
         for name in archive.entries.keys() {
-            if name.starts_with(b"data/") && name.ends_with(b".rxdata") && name.iter().filter(|byte| **byte == b'/').count() == 1 {
+            if name.starts_with(b"data/") && name.ends_with(extension.as_bytes()) && name.iter().filter(|byte| **byte == b'/').count() == 1 {
                 let file = String::from_utf8(name[5..].to_vec()).map_err(|_| package_error(Code::InvalidData, "Archive data name is not UTF-8"))?;
                 std::fs::write(data.join(file), archive.read(name)?)?;
             }
@@ -236,7 +248,11 @@ pub fn data_references(project: &Path, archive: Option<&Archive>, settings: &Set
     }
     let helper = directory.path.join("list-assets.rb");
     let setup = format!("module RGSSXP; DATA_ENCODING = {}; end\n", serde_json::to_string(&settings.encoding).unwrap());
-    let script = rpg_declarations() + &setup + &transform::resource_text("src/runtime/text.rb") + "\n" + &transform::resource_text("scripts/list_game_assets.rb");
+    let declarations = match settings.engine {
+        Engine::Xp => rpg_declarations() + &setup + &transform::resource_text("src/runtime/text.rb"),
+        Engine::Vxa => vxa_declarations(),
+    };
+    let script = declarations + "\n" + &transform::resource_text("scripts/list_game_assets.rb");
     write_text(&helper, &script)?;
     let output = ruby::run(ruby_exe, [path_text(&helper), path_text(&data)])?;
     if !output.status.success() {
@@ -263,9 +279,13 @@ pub fn script_references(project: &Path, archive: Option<&Archive>, settings: &S
             _ => return Ok(Vec::new()),
         }
     };
-    let kinds: Vec<&str> = CACHE_FOLDERS.iter().map(|(kind, _)| *kind).collect();
-    let cache_call = Regex::new(&format!(r#"RPG::Cache\.({})\(\s*["']([^"'#{{}}]+)["']"#, kinds.join("|"))).unwrap();
-    let path_literal = Regex::new(r#"(?i)["']((?:Graphics|Audio)/[^"'#{}]+)["']"#).unwrap();
+    let (cache, folders) = match settings.engine {
+        Engine::Xp => (r"RPG::Cache", CACHE_FOLDERS),
+        Engine::Vxa => (r"\bCache", VXA_CACHE_FOLDERS),
+    };
+    let kinds: Vec<&str> = folders.iter().map(|(kind, _)| *kind).collect();
+    let cache_call = Regex::new(&format!(r#"{cache}\.({})\(?\s*["']([^"'#{{}}]+)["']"#, kinds.join("|"))).unwrap();
+    let path_literal = Regex::new(r#"(?i)["']((?:Graphics|Audio|Movies)/[^"'#{}]+)["']"#).unwrap();
     let mut rows = Vec::new();
     for entry in marshal::read(&raw)? {
         let text = String::from_utf8_lossy(&entry.source()?).to_string();
@@ -273,13 +293,14 @@ pub fn script_references(project: &Path, archive: Option<&Archive>, settings: &S
         for (number, line) in splitlines(&text).into_iter().enumerate() {
             let place = format!("script {name} line {}", number + 1);
             for capture in cache_call.captures_iter(line) {
-                let folder = CACHE_FOLDERS.iter().find(|(kind, _)| *kind == &capture[1]).unwrap().1;
+                let folder = folders.iter().find(|(kind, _)| *kind == &capture[1]).unwrap().1;
                 rows.push((format!("Graphics/{folder}"), capture[2].to_string(), place.clone()));
             }
             for capture in path_literal.captures_iter(line) {
                 let literal = &capture[1];
                 let (folder, asset) = literal.rsplit_once('/').unwrap_or(("", literal));
-                if folder.matches('/').count() == 1 && !asset.is_empty() {
+                let depth = if folder.eq_ignore_ascii_case("movies") { 0 } else { 1 };
+                if folder.matches('/').count() == depth && !asset.is_empty() {
                     rows.push((folder.to_string(), asset.to_string(), place.clone()));
                 }
             }
@@ -303,7 +324,11 @@ pub fn check_assets(files: &[PathBuf], archive: Option<&Archive>, settings: &Set
             found[index].insert("count".into(), json!(count));
             continue;
         }
-        let extensions = if folder.to_lowercase().starts_with("graphics") { GRAPHICS } else { AUDIO };
+        let extensions = match folder.to_lowercase() {
+            folder if folder.starts_with("graphics") => GRAPHICS,
+            folder if folder.starts_with("movies") => MOVIES,
+            _ => AUDIO,
+        };
         let first = format!("{folder}/{name}").replace('\\', "/");
         let mut candidates = vec![first.clone()];
         candidates.extend(extensions.iter().map(|extension| format!("{first}{extension}")));
@@ -318,7 +343,7 @@ pub fn check_assets(files: &[PathBuf], archive: Option<&Archive>, settings: &Set
                 break;
             }
             if entries.contains(&lower) {
-                (status, location) = ("project", json!(format!("Game.rgssad:{candidate}")));
+                (status, location) = ("project", json!(format!("{}:{candidate}", settings.engine.traits().archive)));
                 hit_local = true;
                 break;
             }
@@ -342,7 +367,7 @@ pub fn check_assets(files: &[PathBuf], archive: Option<&Archive>, settings: &Set
         seen.insert(key, found.len());
         found.push(row);
     }
-    let unused: Vec<String> = files.iter().filter(|path| ["graphics", "audio"].contains(&lower_parts(path)[0].as_str()) && !used.contains(&posix(path).to_lowercase())).map(|path| posix(path)).collect();
+    let unused: Vec<String> = files.iter().filter(|path| ["graphics", "audio", "movies"].contains(&lower_parts(path)[0].as_str()) && !used.contains(&posix(path).to_lowercase())).map(|path| posix(path)).collect();
     let pick = |status: &str| Value::Array(found.iter().filter(|row| row["status"] == status).cloned().map(Value::Object).collect());
     json!({
         "rtp": rtps.iter().map(|(name, base)| json!({"name": name, "installed": base.as_ref().map(|base| path_text(base))})).collect::<Vec<_>>(),
@@ -353,14 +378,15 @@ pub fn check_assets(files: &[PathBuf], archive: Option<&Archive>, settings: &Set
     })
 }
 
-pub fn readme(project: &Path, assets: Option<&Value>) -> Vec<u8> {
+pub fn readme(engine: Engine, project: &Path, assets: Option<&Value>) -> Vec<u8> {
     let name = project.file_name().map(|name| name.to_string_lossy().to_string()).unwrap_or_default();
+    let traits = engine.traits();
     let mut lines = vec![
         name,
         String::new(),
         "Run Game.exe to play.".into(),
         String::new(),
-        "This game runs on Lunetile, an RPG Maker XP compatible runtime (Lunetile.dll).".into(),
+        format!("This game runs on Lunetile, an {} compatible runtime ({}).", traits.title, traits.dll),
         "Lunetile is MIT licensed (LICENSE). Bundled third-party components keep their own licenses; see licenses/.".into(),
         "The game's own data, graphics, audio and Game.exe are not covered by those licenses.".into(),
     ];
@@ -368,7 +394,7 @@ pub fn readme(project: &Path, assets: Option<&Value>) -> Vec<u8> {
         if assets["rtp_only"].as_array().is_some_and(|rows| !rows.is_empty()) {
             let names: Vec<&str> = assets["rtp"].as_array().unwrap().iter().map(|row| row["name"].as_str().unwrap()).collect();
             lines.push(String::new());
-            lines.push(format!("This game needs the RPG Maker XP RTP ({}) installed on this PC.", names.join(", ")));
+            lines.push(format!("This game needs the {} RTP ({}) installed on this PC.", traits.title, names.join(", ")));
         }
     }
     (lines.join("\r\n") + "\r\n").into_bytes()
@@ -404,10 +430,11 @@ pub fn package(project: &Path, output: &Path, options: &Options) -> Result<Value
         return Err(package_error(Code::Usage, "Output must be a .zip file"));
     }
     let settings = check_project(&project, options.ini_encoding)?;
-    let (files, excluded) = collect(&project, options.includes)?;
+    let (files, excluded) = collect(settings.engine, &project, options.includes)?;
     let hash_all = || -> Result<Vec<String>> { files.iter().map(|path| sha256_file(&project.join(path))).collect() };
     let before = hash_all()?;
-    let archive = if project.join("Game.rgssad").is_file() { Some(Archive::open(&project.join("Game.rgssad"))?) } else { None };
+    let archive_path = project.join(settings.engine.traits().archive);
+    let archive = if archive_path.is_file() { Some(Archive::open(&archive_path)?) } else { None };
     let assets = match options.ruby {
         None => None,
         Some(ruby_path) => {
@@ -421,7 +448,7 @@ pub fn package(project: &Path, output: &Path, options: &Options) -> Result<Value
             };
             let mut references = data_references(&project, archive.as_ref(), &settings, &ruby_exe)?;
             references.extend(script_references(&project, archive.as_ref(), &settings)?);
-            Some(check_assets(&files, archive.as_ref(), &settings, &references, rtp_path))
+            Some(check_assets(&files, archive.as_ref(), &settings, &references, |name| rtp_path(settings.engine, name)))
         }
     };
     let mut notices: Vec<(String, &'static [u8])> = resources::notices().into_iter().map(|(name, data)| (name.to_string(), data)).collect();
@@ -444,7 +471,7 @@ pub fn package(project: &Path, output: &Path, options: &Options) -> Result<Value
     }
     let mut items: Vec<(String, Source)> = files.iter().map(|path| (posix(path), Source::File(project.join(path)))).collect();
     items.extend(notices.into_iter().map(|(name, data)| (name, Source::Bytes(data.to_vec()))));
-    items.push(("README.txt".into(), Source::Bytes(readme(&project, assets.as_ref()))));
+    items.push(("README.txt".into(), Source::Bytes(readme(settings.engine, &project, assets.as_ref()))));
     items.sort_by(|a, b| a.0.cmp(&b.0));
     let names: Vec<String> = items.iter().map(|(name, _)| name.clone()).collect();
     let entries: Vec<(String, Source)> = items.into_iter().map(|(name, source)| (format!("{top}/{name}"), source)).collect();
@@ -499,23 +526,30 @@ mod tests {
     #[test]
     fn packed_and_excluded_files() {
         for path in ["Game.exe", "GAME.INI", "Data/Map001.rxdata", "Graphics/Pictures/a/b.PNG", "Audio/SE/s.ogg", "Fonts/f.ttf"] {
-            assert!(packed(Path::new(path)), "{path}");
+            assert!(packed(Engine::Xp, Path::new(path)), "{path}");
+        }
+        for path in ["lunetilevxa.dll", "Game.rgss3a", "Data/Map001.rvdata2", "Movies/op.ogv", "Graphics/System/Window.png"] {
+            assert!(packed(Engine::Vxa, Path::new(path)) && (path.starts_with("Graphics") || !packed(Engine::Xp, Path::new(path))), "{path}");
         }
         for path in ["Data/sub/x.rxdata", "notes.txt", "Graphics/Pictures/thumbs.db", "Saves/RGSSXP/Save1.rxdata"] {
-            assert!(!packed(Path::new(path)), "{path}");
+            assert!(!packed(Engine::Xp, Path::new(path)), "{path}");
         }
         assert_eq!(exclusion_reason(Path::new("Saves/x")), "player saves and settings");
         assert_eq!(exclusion_reason(Path::new("Data/Scripts.rxdata.bak12")), "backup");
         assert_eq!(exclusion_reason(Path::new("Save1.rxdata.tmp-1-2")), "temporary save file");
         assert_eq!(exclusion_reason(Path::new("RGSS104E.dll")), "original engine DLL");
+        assert_eq!(exclusion_reason(Path::new("System/RGSS301.dll")), "original engine DLL");
         assert_eq!(exclusion_reason(Path::new("notes.txt")), "not a game file (add it with --include)");
     }
 
     #[test]
     fn readme_mentions_rtp_only_when_needed() {
-        let plain = String::from_utf8(readme(Path::new("My Game"), None)).unwrap();
+        let plain = String::from_utf8(readme(Engine::Xp, Path::new("My Game"), None)).unwrap();
         assert!(plain.starts_with("My Game\r\n\r\nRun Game.exe to play.\r\n") && !plain.contains("RTP"));
         let assets = json!({"rtp": [{"name": "Standard"}], "rtp_only": [{}]});
-        assert!(String::from_utf8(readme(Path::new("x"), Some(&assets))).unwrap().contains("RTP (Standard) installed"));
+        for engine in Engine::ALL {
+            let text = String::from_utf8(readme(engine, Path::new("x"), Some(&assets))).unwrap();
+            assert!(text.contains(&format!("{} RTP (Standard) installed", engine.traits().title)) && text.contains(engine.traits().dll));
+        }
     }
 }

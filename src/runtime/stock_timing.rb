@@ -9,7 +9,8 @@ module RGSSXP::Timing
     'Game_Picture'=>%i[duration tone_duration]
   }.freeze unless const_defined?(:SAVE_FIELDS, false)
   def self.import_save(file)
-    return if file.timing_rate == 120
+    # A user save script may pass a plain File; this game wrote that save at 120 Hz.
+    return if !file.respond_to?(:timing_rate) || file.timing_rate == 120
     seen = {}.compare_by_identity
     visit = lambda do |object|
       return if object.nil? || seen.key?(object)

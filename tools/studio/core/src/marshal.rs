@@ -324,9 +324,25 @@ pub fn write(entries: &[Entry], replacements: &BTreeMap<usize, Vec<u8>>) -> Resu
     Ok(out)
 }
 
+/// Whether the archive marks its strings as UTF-8, as the VX Ace editor writes them.
+pub fn encoded_strings(entries: &[Entry]) -> bool {
+    entries.first().is_some_and(|entry| entry.raw.windows(4).any(|bytes| bytes == b":\x06ET"))
+}
+
 /// Fresh Marshal 4.8 Array of [Integer, String, String] with no shared references
-/// (rxdata.build in the Python tools).
-pub fn build(entries: &[(i64, Vec<u8>, Vec<u8>)]) -> Result<Vec<u8>> {
+/// (rxdata.build in the Python tools). `encoded` marks the strings as UTF-8.
+pub fn build(entries: &[(i64, Vec<u8>, Vec<u8>)], encoded: bool) -> Result<Vec<u8>> {
+    let mut symbol: &[u8] = b"\x06:\x06ET";
+    let mut text = |value: &[u8]| -> Result<Vec<u8>> {
+        if !encoded {
+            return string(value);
+        }
+        // Only the first use spells out the :E symbol; later ones refer to it.
+        let mut out = vec![b'I'];
+        out.extend(string(value)?);
+        out.extend_from_slice(std::mem::replace(&mut symbol, b"\x06;\0T"));
+        Ok(out)
+    };
     let mut out = b"\x04\x08[".to_vec();
     out.extend(integer(entries.len() as i64)?);
     for (id, name, compressed) in entries {
@@ -334,8 +350,8 @@ pub fn build(entries: &[(i64, Vec<u8>, Vec<u8>)]) -> Result<Vec<u8>> {
         out.extend(integer(3)?);
         out.push(b'i');
         out.extend(integer(*id)?);
-        out.extend(string(name)?);
-        out.extend(string(compressed)?);
+        out.extend(text(name)?);
+        out.extend(text(compressed)?);
     }
     Ok(out)
 }
@@ -346,7 +362,7 @@ mod tests {
 
     fn archive(scripts: &[(i64, &[u8], &[u8])]) -> Vec<u8> {
         let items: Vec<_> = scripts.iter().map(|(id, name, body)| (*id, name.to_vec(), compress(body))).collect();
-        build(&items).unwrap()
+        build(&items, false).unwrap()
     }
 
     #[test]
@@ -370,6 +386,21 @@ mod tests {
         assert_eq!(parsed[0].raw, entries[0].raw);
         assert_eq!(parsed[1].source().unwrap(), b"puts 3");
         assert_eq!(parsed[1].id, 123);
+    }
+
+    #[test]
+    fn encoded_strings_are_written_as_the_editor_does() {
+        let items = [(1, b"A".to_vec(), compress(b"x")), (2, "한글".as_bytes().to_vec(), compress(b"y"))];
+        let raw = build(&items, true).unwrap();
+        assert!(raw.starts_with(b"\x04\x08[\x07[\x08i\x06I\"\x06A\x06:\x06ETI\""));
+        let entries = read(&raw).unwrap();
+        assert_eq!((entries[1].id, entries[1].name.as_slice(), entries[1].source().unwrap().as_slice()), (2, "한글".as_bytes(), &b"y"[..]));
+        assert!(encoded_strings(&entries) && !encoded_strings(&read(&build(&items, false).unwrap()).unwrap()));
+        let template = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../template-vxa/Data/Scripts.rvdata2");
+        if let Ok(original) = std::fs::read(template) {
+            let rows: Vec<_> = read(&original).unwrap().into_iter().map(|entry| (entry.id, entry.name, entry.compressed)).collect();
+            assert_eq!(build(&rows, true).unwrap(), original);
+        }
     }
 
     #[test]
